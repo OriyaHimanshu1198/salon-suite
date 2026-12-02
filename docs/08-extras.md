@@ -1,5 +1,7 @@
 # Extras: notice bar, social, Google reviews, packages, staff sales, birthdays
 
+> **Document status (2 December 2026):** This is a historical design or planning note. Current behaviour is documented in `docs/FEATURES.md`, `docs/DATABASE.md`, `docs/WORKFLOW.md` and `docs/PROJECT_OVERVIEW.md`; where this file disagrees, those documents and the code win.
+
 This document specifies the second feature set. It is written before implementation and is the
 authority for the schema, rules and endpoints added in this round.
 

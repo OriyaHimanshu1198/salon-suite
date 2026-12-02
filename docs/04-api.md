@@ -87,7 +87,8 @@ Side effects: `confirmed` queues the reminder; `cancelled` queues the cancellati
 | POST | `/api/admin/customers` | Create; 409 on duplicate phone |
 | PATCH | `/api/admin/customers/:id` | Partial update incl. consent flags |
 | DELETE | `/api/admin/customers/:id` | GDPR erase (also removes appointments' PII link) |
-| GET | `/api/admin/customers/export.csv` | Download all clients |
+| POST | `/api/admin/customers/import` | CSV/Excel client import with header mapping and duplicate skipping |
+| GET | `/api/admin/customers/export.csv` | Download all clients; registered before `/:id` |
 
 The list endpoint returns `customers`, `segments`, `sort` and a `pagination` object
 (`page`, `limit`, `total`, `totalPages`, `from`, `to`, `hasPrev`, `hasNext`). `q` matches first
@@ -101,6 +102,9 @@ other sorts are `last_name`, `recent`, `last_visit`, `spend` and `visits`.
 |---|---|---|
 | GET/POST | `/api/admin/services` | List / create |
 | PATCH/DELETE | `/api/admin/services/:id` | Update / soft-deactivate |
+| GET | `/api/admin/services/template.csv` | Download the service CSV template |
+| GET | `/api/admin/services/template.xls` | Download the service Excel XML template |
+| POST | `/api/admin/services/import` | `{csvText}`; create or update services by name |
 | GET/POST | `/api/admin/staff` | List (with skills + weekly hours) / create |
 | PATCH/DELETE | `/api/admin/staff/:id` | Update / deactivate |
 | PUT | `/api/admin/staff/:id/skills` | `{serviceIds: []}` |

@@ -32,7 +32,7 @@ no separate booking service and no cached availability table.
 |---|---|
 | Runtime | Node.js **22.5+** (uses the built-in `node:sqlite` module) |
 | HTTP server | Express **5.1** |
-| Database | SQLite via `node:sqlite` (`DatabaseSync`), WAL mode, foreign keys on, 5 s busy timeout |
+| Database | SQLite via `node:sqlite` (`DatabaseSync`), WAL mode, foreign keys on, 5 s busy timeout; FTS5 trigram index for client search |
 | Frontend | Vanilla ES modules, no framework, no bundler, no build step |
 | Styling | Two hand-written stylesheets: `public/css/site.css`, `public/css/admin.css` |
 | Auth | scrypt password hashes, HMAC-SHA256 signed session cookie |
@@ -57,6 +57,9 @@ salon-suite/
 │  ├─ bookings.js       Booking create/status/reschedule/payment, dashboard and report aggregates
 │  ├─ packages.js       Package plans, purchases, redemptions, birthday logic, staff sales report
 │  ├─ whatsapp.js       Templates, outbox, reminders, broadcasts, Cloud API, inbound opt-out
+│  ├─ treatwell.js      CSV import, customer matching, mapping review
+│  ├─ client-import.js  Client CSV/Excel import
+│  ├─ service-import.js Service CSV/Excel import
 │  └─ routes/
 │     ├─ auth.js        /api/auth/login, logout, me
 │     ├─ public.js      /api/public/* and the public site payload
@@ -251,8 +254,8 @@ Notes:
 - The `staff` role can only change the status of an appointment assigned to their own `staff_id`.
 - `users` rows are seeded; an owner can change a linked login's role or active flag, but there is no
   account creation, invite, linking or password-reset flow.
-- The client and appointment CSV routes are currently shadowed by parameterised routes and return
-  404; the sales CSV works. See §12.
+- The client and appointment CSV exports are registered before their parameterised routes and work;
+  the sales CSV also works.
 
 ---
 
@@ -336,7 +339,8 @@ Not implemented (see roadmap):
 - Multi-service online booking with live availability and conflict checks.
 - Booking lookup and self-service cancellation.
 - Admin diary, appointment statuses, notes, payments, package redemption.
-- Client book with tags, preferences, allergies, formula notes, history, consent, GDPR erase.
+- Client book with tags, preferences, allergies, formula notes, history, consent, GDPR erase,
+  server-side pagination/sorting and FTS5 search for 10,000+ records.
 - Team records, skills, Monday–Sunday rota matrix with opening hours and weekly totals, recurring
   schedules, copy week, pattern fill, time off, conflict warnings and a team directory with access pills.
 - Treatment packages: plans, online reservation, in-salon sale, payments, sessions, free sessions,
@@ -344,8 +348,7 @@ Not implemented (see roadmap):
 - Birthday discount at booking and a daily WhatsApp birthday job.
 - Curated reviews and optional Google Places sync.
 - WhatsApp outbox, templates, reminders, broadcasts, click-to-send and Cloud API modes.
-- Dashboard, sales report, period report, sales CSV, audit log, settings. (The client and
-  appointment CSV links exist but are currently shadowed; see §12.)
+- Dashboard, sales report, period report, sales CSV, client CSV, appointment CSV, audit log and settings.
 
 **Deliberately not implemented**
 
@@ -365,10 +368,10 @@ Not implemented (see roadmap):
 
 These are verified in the current code and should be read before extending the system:
 
-1. **CSV route shadowing.** `GET /api/admin/customers/:id` is registered before
-   `GET /api/admin/customers/export.csv`, and `GET /api/admin/appointments/:id` before
-   `GET /api/admin/appointments/export.csv`. Express matches the parameterised route first, so the
-   two CSV URLs currently return a 404. The sales CSV is unaffected.
+1. **Treatwell booking import is blocked by the schema.** `server/treatwell.js` inserts
+   `source='treatwell'`, but the `appointments.source` CHECK allows only `online`, `phone`, `walkin`,
+   `instagram` and `admin`. Customer CSV import works; booking import fails until the CHECK or the
+   importer is changed. Treatwell remains CSV-only; do not scrape or claim a live sync.
 2. **`services.online_bookable` is stored but not enforced.** The public site and availability
    engine return all `active` services.
 3. **Shift breaks do not reduce availability.** `break_min` is stored and used in utilisation

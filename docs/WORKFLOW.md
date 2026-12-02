@@ -1071,8 +1071,8 @@ total per active staff member.
 | Export | Endpoint | Status |
 |---|---|---|
 | Sales by staff | `GET /api/admin/sales/export.csv` | Works |
-| Appointments | `GET /api/admin/appointments/export.csv` | Intended, currently shadowed by `/appointments/:id` |
-| Clients | `GET /api/admin/customers/export.csv` | Intended, currently shadowed by `/customers/:id` |
+| Appointments | `GET /api/admin/appointments/export.csv` | Works; registered before `/appointments/:id` |
+| Clients | `GET /api/admin/customers/export.csv` | Works; registered before `/customers/:id` |
 
 ---
 

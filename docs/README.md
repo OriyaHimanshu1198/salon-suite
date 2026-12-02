@@ -4,13 +4,15 @@ This folder is the documentation set for the Salon Suite platform. It describes 
 
 Implementation is the source of truth. When a document and the code disagree, the code wins: fix the document and raise a defect.
 
+**Current baseline:** 2 December 2026. The live database holds 11,759 client records; the Clients view uses server-side pagination and FTS5 search designed for 10,000+ records.
+
 ---
 
 ## 1. Start here
 
 | Order | Document | What it answers |
 |---|---|---|
-| 1 | [AUDIT_REPORT.md](AUDIT_REPORT.md) | Where the system stands against the master requirements, what is broken, and what to build first |
+| 1 | [AUDIT_REPORT.md](AUDIT_REPORT.md) | Where the system stood against the master requirements, plus the dated post-audit addendum |
 | 2 | [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) | Stack, architecture, request flow, roles, operations and known gaps |
 | 3 | [FEATURES.md](FEATURES.md) | Every feature with status, behaviour and endpoint references |
 | 4 | [DATABASE.md](DATABASE.md) | Tables, columns, relationships, conventions and data rules |
@@ -19,7 +21,7 @@ Implementation is the source of truth. When a document and the code disagree, th
 | 7 | [FUTURE_ROADMAP.md](FUTURE_ROADMAP.md) | Prioritised future work, including P0 correctness items |
 | 8 | [CHANGELOG.md](CHANGELOG.md) | Documentation and application change history |
 
-The audit report is the current approval baseline. **No application code changes should be made until its recommendations are approved.**
+The audit report records the original approval baseline. Its §18 addendum tracks items resolved since approval; read the addendum before acting on an audit finding.
 
 ---
 
@@ -34,7 +36,7 @@ The audit report is the current approval baseline. **No application code changes
 | Visual design and components | `DESIGN_GUIDELINES.md` | `AUDIT_REPORT.md` §6 |
 | Database and data rules | `DATABASE.md` | `AUDIT_REPORT.md` §7 |
 | Booking and availability | `WORKFLOW.md` §2–§4 | `AUDIT_REPORT.md` §8 |
-| Treatwell and imports | `FEATURES.md` §14.5 | `AUDIT_REPORT.md` §8.4 |
+| Treatwell and imports | `FEATURES.md` §6, §13 | `PROJECT_OVERVIEW.md` §12 |
 | Authentication, roles and audit | `PROJECT_OVERVIEW.md` §8, §10 | `AUDIT_REPORT.md` §9 |
 | Integrations | `FEATURES.md` §12–§13 | `AUDIT_REPORT.md` §10 |
 | Missing features and gaps | `FEATURES.md` §15 | `AUDIT_REPORT.md` §12 |
@@ -129,7 +131,8 @@ Rules for module documents:
 - Public site: `http://localhost:4321`
 - Admin console: `http://localhost:4321/admin`
 - Health check: `http://localhost:4321/health`
-- Core strengths: booking wizard, diary, CRM, rota, packages with QR redemption, WhatsApp messaging, audit table, role gates.
-- Main gaps: Treatwell API/sync (and a broken booking import), loyalty redemption, birthday vouchers, email/SMS campaigns, consent evidence, content workflow, staff targets, AI analyst, customer accounts, automated tests.
-- First decision required: Treatwell as booking source, or Salon Suite as the source of truth.
-- First delivery phase recommended: correctness and trust (1–2 weeks) before any new module.
+- Core strengths: 5-step booking wizard, diary with desk walk-ins, CRM with paginated FTS5 search, rota matrix with recurring schedules, packages with QR redemption, WhatsApp messaging, audit table, role gates.
+- Main gaps: Treatwell API/sync (CSV only, and booking import currently fails the `source` CHECK), loyalty redemption, birthday vouchers, email/SMS campaigns, consent evidence, content workflow, staff targets, AI analyst, customer accounts, automated tests.
+- Operational baseline: single-process SQLite deployment; `GET /api/admin/customers` paginates and searches server-side; the live book is validated at 11,759 clients.
+- Open integration decision: Treatwell remains CSV-only until authorised API/webhook/export access is confirmed in writing.
+- Documented but unresolved defects: staff breaks do not reduce availability, `services.online_bookable` is not enforced, WhatsApp quiet hours are unused, and Treatwell booking import violates the `appointments.source` CHECK.

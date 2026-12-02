@@ -66,7 +66,8 @@ tick (every 60 s)
 - `customers.marketing_opt_in` additionally gates `offer_broadcast`.
 - Consent changes are timestamped in `consent_at`.
 - Inbound `STOP` / `UNSUBSCRIBE` on the webhook flips both flags to 0 and replies with a confirmation.
-- Broadcasts are throttled: 1 message per 2 seconds, batches of 50, and never sent outside 08:00–20:00 salon time.
+- Broadcasts queue up to 200 opted-in clients per request; there is no per-message throttle. Quiet-hours
+  settings (`whatsapp.quiet_start` / `quiet_end`) exist but are not enforced yet.
 - Every message ends with an opt-out line when it is marketing.
 
 ## 6. Cloud API setup (optional)

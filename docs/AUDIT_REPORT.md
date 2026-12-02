@@ -356,8 +356,8 @@ Safeguards present: minimum notice, booking horizon, opening hours, staff skills
 | B4 | No optional online deposit or card payment; deposits are recorded manually | No protection against no-shows beyond policy |
 | B5 | No public reschedule for customers (admin reschedule exists) | Avoidable cancellations and phone traffic |
 | B6 | Waitlist endpoint has no UI | Demand capture advertised but unavailable |
-| B7 | Online package purchase UI is unreachable dead code | Package revenue is in-store only |
-| B8 | `GET /customers/:id` shadows `GET /customers/export.csv`; `GET /appointments/:id` shadows `GET /appointments/export.csv` | Client and appointment CSV exports resolve to a record lookup and fail |
+| B7 | Online package purchase UI is unreachable dead code | Package revenue is in-store only — **resolved: the public site calls `/api/public/packages/:planId/purchase`** |
+| B8 | `GET /customers/:id` shadows `GET /customers/export.csv`; `GET /appointments/:id` shadows `GET /appointments/export.csv` | Client and appointment CSV exports resolve to a record lookup and fail — **resolved 2 December 2026; static export routes now register first** |
 | B9 | Dashboard and reports use UTC date boundaries (`substr(start_at,1,10)`, `T00:00:00Z`) | Late-evening summer bookings can land on the previous day |
 | B10 | Revenue is gross item price in the staff sales report, paid amount in dashboard/report totals, and paid amount again in the by-day series | Sales, commission and dashboard figures do not reconcile |
 
@@ -450,7 +450,7 @@ Recommendation: define an auditable-event catalogue, log consent and campaign ev
 | SMS | Not built | No provider or consent record separate from WhatsApp |
 | AI data analyst | Not built | No model integration, no governed dataset, no query boundary |
 | Calendar sync | Not built | No ICS/Google Calendar feed |
-| Accounting/export | Partial | CSV exports exist; client/appointment exports are broken by route shadowing |
+| Accounting/export | Partial | CSV exports exist; client/appointment exports were broken by route shadowing (resolved 2 December 2026) |
 
 Integration principles for delivery:
 
@@ -690,9 +690,13 @@ The importer writes `source` as `'treatwell'` (`server/treatwell.js`), so every 
 - The Messages UI states: “Only clients with WhatsApp and marketing consent are included.”
 - Therefore a broadcast to “All clients” can include customers without marketing consent.
 
-### A.4 Route shadowing
+### A.4 Route shadowing — **resolved 2 December 2026**
 
-Registered order in `server/routes/admin.js`:
+> Historical finding. The static CSV routes are now registered before the parameterised routes, so
+> both exports return `200` with `text/csv`. The registration order below is the original audit
+> evidence, not the current file order.
+
+Registered order in `server/routes/admin.js` at audit time:
 
 ```
 GET /customers/:id          (line 190)
@@ -724,8 +728,8 @@ The application was started from `salon-suite/` with `npm start` and checked ove
 | `GET /api/auth/me` without a session | `401` (expected) |
 | `POST /api/auth/login` as owner | `200`, session cookie set |
 | `GET /api/admin/dashboard` as owner | `200` |
-| `GET /api/admin/customers/export.csv` | `404` — route shadowed |
-| `GET /api/admin/appointments/export.csv` | `404` — route shadowed |
+| `GET /api/admin/customers/export.csv` | `404` at audit time — resolved 2 December 2026 |
+| `GET /api/admin/appointments/export.csv` | `404` at audit time — resolved 2 December 2026 |
 | `GET /api/admin/sales/export.csv` | `200` |
 
 This confirms that the stack runs as documented and that the CSV export defect is observable in the running application, not just in route order.
@@ -780,6 +784,10 @@ existing data model. Each is additive and preserves the original endpoints and f
 | Client import | Treatwell-compatible CSV import with name fallback, consent mapping, duplicate-phone protection and `gender`/`language` columns | Import run against a scratch database |
 | Service menu | Category pills, reorderable headers, service cards with nested pricing tiers, 4-tab editor, archive/restore, distribution flags | Browser and API smoke tests |
 | Team & rota | Monday–Sunday matrix with opening-hours row, weekly totals, cell popover (Edit day / Add time off / New schedule), recurring patterns, shift provenance and a Team directory with access pills and owner-only access editing | Browser and API walkthrough on a scratch database |
+| Client scale-out | Server-side pagination and sorting on `GET /api/admin/customers`, FTS5 trigram search, B-tree name/email/sort indexes, pager and page-size selector in the Clients view | 12,000-row scratch DB and the 11,759-row live DB; browser checks |
+| Desk walk-ins | Calendar `+ Add → Walk-in` starts at today's exact arrival minute, ignores the online notice with a 5-minute grace, and validates that exact minute | Browser and API checks |
+| CSV exports | Client and appointment export routes registered before `/:id`, so both download correctly | Route inspection and running-app checks |
+| Service import | Service CSV/Excel import with templates and update-in-place | `node --check` and import smoke test |
 
 Treatwell API and webhook access remain unverified, so CSV remains the lawful import path. The service
 menu intentionally reads and writes the existing `services`, `staff_skills`, `offers` and `categories`

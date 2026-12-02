@@ -2,7 +2,7 @@
 
 **Engine:** SQLite through Node's built-in `node:sqlite` (`DatabaseSync`)
 **File:** `data/salon.db` by default; override with `SALON_DB`
-**Baseline:** 22 November 2026
+**Baseline:** 2 December 2026
 **Schema source:** `server/db.js`
 
 ---

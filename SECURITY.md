@@ -28,12 +28,12 @@ Do not open public issues for security vulnerabilities.
 - Prepared statements only (no SQL injection)
 - Integer pence for money (no float drift)
 - Timestamps stored as UTC ISO-8601
-- Soft deletes (status changes, no hard deletes)
+- Status changes instead of deletes for bookings, services and staff; GDPR erase is the deliberate exception
 - Audit log on every mutation
 
 ### Transport
 - CSP headers (strict)
-- HSTS, X-Frame-Options, Referrer-Policy
+- X-Frame-Options, Referrer-Policy
 - SameSite=Lax cookies
 - CSRF protection via Origin header check
 

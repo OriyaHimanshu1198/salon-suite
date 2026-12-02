@@ -4,7 +4,7 @@
 
 | Layer | Choice | Why |
 |---|---|---|
-| Runtime | Node.js 24+ (built and tested on 26) | Already on the machine, no JVM/Python needed |
+| Runtime | Node.js 22.5+ minimum (built and tested on newer releases) | Already on the machine, no JVM/Python needed |
 | HTTP | Express 5 | One dependency, boring and stable |
 | Database | `node:sqlite` (built into Node) | Zero native builds, single file, trivial backup |
 | Auth | `node:crypto` scrypt + HMAC-signed cookie | No external auth service |
@@ -30,12 +30,19 @@ salon-suite/
 │   └── reset.mjs
 ├── server/
 │   ├── index.js             ← app bootstrap, static hosting, scheduler
-│   ├── db.js                ← schema, migrations, seed
+│   ├── env.js               ← .env loader
+│   ├── db.js                ← schema, migrations, indexes, FTS5, seed
 │   ├── auth.js              ← hashing, sessions, guards
 │   ├── util.js              ← dates, ids, validation helpers
 │   ├── scheduling.js        ← availability + conflict engine
-│   ├── whatsapp.js          ← templates, outbox, dispatch
+│   ├── bookings.js          ← booking lifecycle, dashboard/report aggregates
+│   ├── packages.js          ← plans, purchases, redemption, QR
+│   ├── whatsapp.js          ← templates, outbox, dispatch, broadcasts
+│   ├── treatwell.js         ← CSV import and customer mapping
+│   ├── client-import.js     ← client CSV/Excel import
+│   ├── service-import.js    ← service CSV/Excel import
 │   └── routes/
+│       ├── auth.js          ← login, logout, me
 │       ├── public.js        ← website + booking API (no auth)
 │       └── admin.js         ← management API (auth)
 └── public/
@@ -74,7 +81,7 @@ A bookable slot for service `s`, staff `m`, at time `t` exists when **all** of t
 3. No `time_off` row for `m` overlaps that window.
 4. No non-cancelled `appointment` for `m` overlaps that window (including buffers).
 5. `m` has the required skill for every service in the basket.
-6. `t` is at least `min_notice_minutes` in the future and not beyond the booking horizon.
+6. `t` is at least `min_notice_minutes` in the future and not beyond the booking horizon. The desk and walk-in flow may bypass the notice with a 5-minute grace; online booking always enforces it.
 
 Slots are generated on a grid of `slot_step_minutes` (default 15) between the day's earliest shift start and latest shift end.
 
@@ -102,19 +109,20 @@ Multi-service bookings are treated as one continuous block: `duration = Σ servi
 | Privilege escalation | `requireRole()` on every privileged route |
 | Booking spam | 20 public bookings / hour / IP |
 | Data loss | `npm run backup` + WAL mode |
-
 Secrets live in `.env` (never committed): `SESSION_SECRET`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_VERIFY_TOKEN`.
 
 ## 7. Availability performance
 
-A 30-day availability query is one SQL pass per staff member over the date window, then pure in-memory interval maths. With 8 staff and 400 bookings the query stays under 10 ms locally; results are cached for 30 s per `(service, staff, month)` key.
+A 30-day availability query is one SQL pass per staff member over the date window, then pure in-memory interval maths. With 8 staff and 400 bookings the query stays under 10 ms locally; there is no cross-request availability cache, so the rota and calendar cannot drift apart.
+
+Client search is the other hot path. `customer_search` is an FTS5 trigram table covering first name, last name, phone and email, with B-tree indexes for name, last name, email and the sort columns. Searches of three or more characters use FTS5; shorter terms fall back to `LIKE`. The default page is 50 rows and the API clamps oversized pages to the last page.
 
 ## 8. Frontend architecture
 
 Both frontends are plain ES modules sharing `api.js`:
 
 - `api.js` — `request()` wrapper, error normalisation, `el()` helper, `escapeHtml`, money/date formatting.
-- `site.js` — renders site content, service menu, offers, staff, then drives the 6-step booking wizard and lookup.
+- `site.js` — renders site content, service menu, offers, staff, then drives the 5-step booking wizard and lookup.
 - `admin.js` — hash router (`#/dashboard`, `#/calendar`, `#/clients`, `#/staff`, `#/services`, `#/rota`, `#/offers`, `#/messages`, `#/settings`), each view a render function with its own fetch + handlers.
 
 State is intentionally local to each view; no global store. A view re-renders from the API after every mutation, which keeps the UI honest about server truth.

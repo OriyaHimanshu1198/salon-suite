@@ -1,6 +1,6 @@
 # Salon Suite — Feature Register
 
-**Baseline:** 22 November 2026
+**Baseline:** 22 November 2026; **verified against the code on 2 December 2026**
 **Status legend**
 
 | Status | Meaning |
@@ -148,7 +148,7 @@ POST /api/public/waitlist
 | C8 | Client CSV export | `GET /customers/export.csv`; registered before `/customers/:id` | Done |
 | C9 | Loyalty accrual | Points on completion at `loyalty.points_per_pound` | Done |
 | C10 | Loyalty redemption | No endpoint or UI | Not built |
-| C11 | Client merge | Duplicate phones are blocked, not merged | Not built |
+| C11 | Client merge | Manual merge by customer ID; imports also produce mapping review with confirm/reject/merge | Done |
 | C12 | Marketing automation | Manual broadcasts only | Not built |
 | C13 | Client CSV import | `POST /customers/import`; header aliases, per-row validation report, duplicate phones skipped (never overwritten), WhatsApp and marketing consent imported as off, template download | Done |
 
@@ -336,7 +336,8 @@ POST /api/public/waitlist
 | PATCH | `/api/admin/customers/:id` | desk | Update |
 | DELETE | `/api/admin/customers/:id` | owner | GDPR erase |
 | POST | `/api/admin/customers/import` | desk | Import clients from CSV text |
-| GET | `/api/admin/customers/export.csv` | desk | Client CSV export |
+| GET | `/api/admin/customers/export.csv` | desk | Client CSV export; registered before `/:id` |
+| POST | `/api/admin/treatwell/merge` | manage | Manual client merge `{keepId, mergeId}` |
 | GET | `/api/admin/appointments/export.csv` | manage | Appointment CSV export |
 
 ### 14.4 Admin — catalogue, rota, website

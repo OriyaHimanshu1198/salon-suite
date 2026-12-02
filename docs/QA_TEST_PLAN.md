@@ -1,8 +1,8 @@
 # QA Test Plan — Salon Suite
 
-**Version:** 1.0  
-**Date:** 2024-11-22  
-**Scope:** Full regression + new feature validation for v1.0
+**Version:** 1.2<br>
+**Date:** 2026-12-02<br>
+**Scope:** Full regression + new feature validation for v1.2 (rota workspace, walk-ins, paginated client search)
 
 ---
 
@@ -10,7 +10,7 @@
 
 | Item | Value |
 |------|-------|
-| **Server** | Node.js 22+, Express 5, SQLite (WAL) |
+| **Server** | Node.js 22.5+, Express 5, SQLite (WAL, FTS5) |
 | **Frontend** | Vanilla ES Modules, CSS Custom Properties |
 | **URL (dev)** | http://localhost:4321 |
 | **Admin URL** | http://localhost:4321/admin |
@@ -39,18 +39,17 @@
 | PW-05 | Offers | Active offers display with emoji, code, dates | Only current offers shown | |
 | PW-06 | Booking Wizard - Step 1 | Select service(s) → Continue | Basket shows selected services, total price/duration | |
 | PW-07 | Booking Wizard - Step 2 | Select stylist or "Any" → Continue | Only qualified stylists shown | |
-| PW-08 | Booking Wizard - Step 3 | Select date on calendar → Continue | Only dates with availability enabled | |
-| PW-09 | Booking Wizard - Step 4 | Select time slot → Continue | Slots from availability engine | |
-| PW-10 | Booking Wizard - Step 5 | Enter name, phone, email, DOB, notes → Continue | Validation works, required fields enforced | |
-| PW-11 | Booking Wizard - Step 6 | Confirm → Submit | Creates booking, shows reference, WhatsApp button | |
-| PW-12 | Multi-service Booking | Add 2+ services → check total duration/price | Sum of durations + max buffer, sum of prices | |
-| PW-13 | Booking Lookup | Enter valid reference + phone → Find | Shows booking details, cancel option | |
-| PW-14 | Booking Cancel (Self) | Cancel >24h before → Success | Status=cancelled, WhatsApp queued | |
-| PW-15 | Booking Cancel (Late) | Cancel <24h before → Blocked | Error: "Online cancellation closes 24h before" | |
-| PW-16 | Waitlist | Join waitlist for date range → Success | Entry created, WhatsApp queued | |
-| PW-17 | Responsive | Test at 380px, 640px, 900px, 1400px | No horizontal scroll, layouts adapt | |
-| PW-18 | Accessibility | Tab through booking wizard | Focus visible, logical order, labels work | |
-| PW-19 | SEO | View page source | Meta tags, Open Graph, semantic HTML | |
+| PW-08 | Booking Wizard - Step 3 | Select date on calendar and time slot | Only dates with availability enabled; slots from the availability engine | |
+| PW-09 | Booking Wizard - Step 4 | Enter name, phone, email, DOB, notes → Continue | Validation works, required fields enforced | |
+| PW-10 | Booking Wizard - Step 5 | Confirm → Submit | Creates booking, shows reference, WhatsApp button | |
+| PW-11 | Multi-service Booking | Add 2+ services → check total duration/price | Sum of durations + max buffer, sum of prices | |
+| PW-12 | Booking Lookup | Enter valid reference + phone → Find | Shows booking details, cancel option | |
+| PW-13 | Booking Cancel (Self) | Cancel >24h before → Success | Status=cancelled, WhatsApp queued | |
+| PW-14 | Booking Cancel (Late) | Cancel <24h before → Blocked | Error: "Online cancellation closes 24h before" | |
+| PW-15 | Waitlist API | `POST /api/public/waitlist` with a date range | Entry created, WhatsApp queued; no public form is rendered yet | |
+| PW-16 | Responsive | Test at 380px, 640px, 900px, 1400px | No horizontal scroll, layouts adapt | |
+| PW-17 | Accessibility | Tab through booking wizard | Focus visible, logical order, labels work | |
+| PW-18 | SEO | View page source | Meta tags, Open Graph, semantic HTML | |
 
 ### 2.2 Admin Console (http://localhost:4321/admin)
 

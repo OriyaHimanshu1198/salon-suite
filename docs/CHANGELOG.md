@@ -231,7 +231,8 @@ No release date is recorded in the repository. `package.json` declares `"version
 
 ### Known issues in this baseline
 
-- Client and appointment CSV routes are shadowed by parameterised routes and return 404.
+- Client and appointment CSV routes are shadowed by parameterised routes and return 404. (Fixed
+  2 December 2026: static export routes now register first.)
 - `services.online_bookable` is stored but not enforced.
 - Shift breaks do not reduce availability; `rota.block_break` is unused.
 - WhatsApp quiet hours are stored but unused.

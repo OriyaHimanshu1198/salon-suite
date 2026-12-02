@@ -5,8 +5,10 @@
 - [x] Schema, migrations, seed data
 - [x] Auth, roles, sessions, rate limits
 - [x] Availability engine + conflict detection
-- [x] Public site: services, staff, offers, booking wizard, lookup, cancel, waitlist
+- [x] Public site: services, staff, offers, booking wizard, lookup, cancel; waitlist API (no public form)
 - [x] Admin: dashboard, calendar, clients, services, staff, rota matrix, team directory, time off, offers, site content, messages, reports, settings
+- [x] Client book scale-out: server-side pagination, sorting and FTS5 trigram search validated on 12,000 rows
+- [x] Desk walk-ins at the exact arrival minute, with the online notice ignored only for the desk
 - [x] WhatsApp outbox with templates, retries, `wa.me` and Cloud API adapter
 - [x] Audit log, CSV export, backup script
 
@@ -50,7 +52,9 @@
 
 ## Known limits of v1
 
-- Single process, single SQLite file — fine to roughly 20 staff / 2,000 bookings a month.
+- Single process, single SQLite file — fine for roughly 20 staff and a few thousand bookings a month; the client list itself is validated at 12,000 records.
 - WhatsApp Cloud API needs approved templates for proactive messages.
 - No payment processing; deposits are recorded, not charged.
 - No email sending out of the box.
+- Staff breaks do not currently reduce availability; `services.online_bookable` is not enforced.
+- Treatwell booking import still violates the `appointments.source` CHECK (which allows `online`, `phone`, `walkin`, `instagram`, `admin`). Customer CSV import works; booking import is blocked until the schema or importer is corrected.

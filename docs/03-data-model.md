@@ -93,6 +93,26 @@ CREATE TABLE customers (
   created_at          TEXT NOT NULL
 );
 
+-- Search and sort path for a 10,000+ client book.
+CREATE INDEX idx_customers_name       ON customers(first_name COLLATE NOCASE, last_name COLLATE NOCASE, id);
+CREATE INDEX idx_customers_last_name  ON customers(last_name COLLATE NOCASE, first_name COLLATE NOCASE, id);
+CREATE INDEX idx_customers_email      ON customers(email COLLATE NOCASE);
+CREATE INDEX idx_customers_created    ON customers(created_at);
+CREATE INDEX idx_customers_last_visit ON customers(last_visit_at);
+CREATE INDEX idx_customers_spend      ON customers(total_spend_pence);
+CREATE INDEX idx_customers_visits     ON customers(visit_count);
+CREATE INDEX idx_customers_marketing  ON customers(marketing_opt_in);
+
+-- FTS5 trigram mirror. Kept in sync by the customers_search_ai/au/ad triggers.
+CREATE VIRTUAL TABLE customer_search USING fts5(
+  id UNINDEXED,
+  first_name,
+  last_name,
+  phone,
+  email,
+  tokenize = 'trigram'
+);
+
 -- ── Bookings ──────────────────────────────────────────────────────────────
 CREATE TABLE appointments (
   id                 TEXT PRIMARY KEY,
@@ -249,6 +269,11 @@ CREATE TABLE audit_log (
   created_at TEXT NOT NULL
 );
 ```
+
+`GET /api/admin/customers` uses the search pair above: FTS5 for terms of three or more characters,
+`LIKE` fallback for shorter terms, and the B-tree indexes for
+`sort=name|last_name|recent|last_visit|spend|visits`. The list is paged server-side and never loads
+the whole book.
 
 ## 3. Settings keys (defaults)
 

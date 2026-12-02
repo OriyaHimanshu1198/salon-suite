@@ -37,7 +37,7 @@ A salon typically runs on a paper diary, a WhatsApp group, and an Instagram page
 | **Manager** | Everything except billing settings | Schedule, rota, clients, campaigns |
 | **Receptionist** | Calendar, clients, messages | Book, move, cancel, take payment notes |
 | **Stylist / Therapist** | Own column of the calendar, own clients | View own day, mark complete/no-show, add notes |
-| **Client (public)** | Website | Book, reschedule, cancel, join waitlist |
+| **Client (public)** | Website | Book, look up, cancel |
 
 ## 4. Design principles
 
@@ -57,7 +57,7 @@ A salon typically runs on a paper diary, a WhatsApp group, and an Instagram page
 
 - Public booking page: interactive in under 1.5 s on 4G, no JavaScript framework download.
 - API p95 under 120 ms locally for a 30-day availability query.
-- Data safety: nightly copy of the SQLite file (`npm run backup`), audit log retained indefinitely.
+- Data safety: `npm run backup` copies the SQLite file to `backups/` and keeps the newest 30; schedule it with the host's cron or timer. Audit log retained indefinitely.
 - Accessibility: keyboard-navigable booking flow, WCAG AA contrast on the public site.
 
 ## 7. Documents
@@ -71,3 +71,4 @@ A salon typically runs on a paper diary, a WhatsApp group, and an Instagram page
 | `05-whatsapp.md` | Templates, opt-in rules, queue, Cloud API adapter |
 | `06-rota.md` | Rota rules, conflict detection, availability maths |
 | `07-roadmap.md` | Build order and what comes after v1 |
+| `08-extras.md` | Notice bar, social links, Google reviews, packages, staff sales, birthdays |

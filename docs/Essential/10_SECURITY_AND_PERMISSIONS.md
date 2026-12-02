@@ -1,4 +1,7 @@
 # 10 Security and Permissions
+
+> **Document status (2 December 2026):** This is a historical design or planning note. Current behaviour is documented in `docs/FEATURES.md`, `docs/DATABASE.md`, `docs/WORKFLOW.md` and `docs/PROJECT_OVERVIEW.md`; where this file disagrees, those documents and the code win.
+
 Privacy, roles and security.
 
 ## Current Implementation
@@ -118,7 +121,7 @@ CREATE TABLE retention_policies (
 - Add `request_id` for correlation.
 
 ### 4. Security Headers (Already in `index.js`)
-- CSP, HSTS, X-Frame-Options, Referrer-Policy, X-Content-Type-Options.
+- CSP, X-Frame-Options, Referrer-Policy, X-Content-Type-Options.
 
 ### 5. Dependency Scanning
 - Add `npm audit` to CI.

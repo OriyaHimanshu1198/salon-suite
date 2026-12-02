@@ -1,4 +1,7 @@
 # 01 Existing System Audit
+
+> **Document status (2 December 2026):** This is a historical design or planning note. Current behaviour is documented in `docs/FEATURES.md`, `docs/DATABASE.md`, `docs/WORKFLOW.md` and `docs/PROJECT_OVERVIEW.md`; where this file disagrees, those documents and the code win.
+
 Understand the current application.
 
 ## Current Technology Stack
@@ -26,7 +29,7 @@ Understand the current application.
   - Every admin mutation: validate → authorise → write → audit → queue messages → respond.
 
 ## Existing Website Pages and Modules
-- **Public Site (`index.html`):** Hero, offers strip, birthday band, services/prices, packages, team, reviews, about/contact/hours, 6-step booking wizard (service → staff → date → time → details → confirm), multi-service basket, booking lookup/cancel, waitlist join.
+- **Public Site (`index.html`):** Hero, offers strip, birthday band, services/prices, packages, team, reviews, about/contact/hours, 5-step booking wizard (services → stylist → date & time → details → confirmation), multi-service basket, booking lookup/cancel, waitlist join.
 - **Admin Console (`admin.html`):** Login screen, sidebar navigation (Dashboard, Calendar, Clients, Packages, Services, Team, Rota, Sales, Website, Messages, Reports, Settings), hash-router views, modal system, toasts.
 - **Booking Engine:** Real availability from `opening_hours` ∩ `shifts` \ `time_off` \ `appointments` (buffers included). Configurable slot grid (15 min default). Any-staff matching. Conflict guard (server re-validates on write).
 - **WhatsApp Outbox:** Queued notifications with template rendering, retry policy (exponential backoff), `wa.me` click-to-send fallback, opt-out handling via webhook.

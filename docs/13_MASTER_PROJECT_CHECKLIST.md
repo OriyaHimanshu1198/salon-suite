@@ -1,8 +1,11 @@
 # SALON PLATFORM: MASTER PROJECT CHECKLIST
 
+> **Document status (2 December 2026):** This is a historical design or planning note. Current behaviour is documented in `docs/FEATURES.md`, `docs/DATABASE.md`, `docs/WORKFLOW.md` and `docs/PROJECT_OVERVIEW.md`; where this file disagrees, those documents and the code win.
+
 **Document:** `13_MASTER_PROJECT_CHECKLIST.md`  
 **Purpose:** Track development, security, SEO, quality assurance and future improvements.  
-**Status:** Living project document. Update it throughout development.
+**Status:** Forward-looking acceptance checklist. Unchecked boxes mean "not yet evidenced", not
+"absent from the code"; confirm current behaviour in `docs/FEATURES.md`.
 
 ---
 

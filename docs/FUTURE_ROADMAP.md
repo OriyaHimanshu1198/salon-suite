@@ -1,6 +1,6 @@
 # Salon Suite — Future Roadmap
 
-**Baseline:** 22 November 2026
+**Baseline:** 22 November 2026; **status reviewed 2 December 2026**
 **Nature of this document:** prioritised proposals based on verified gaps in the current code. Nothing
 here is implemented unless it also appears in `FEATURES.md` as **Done**. Dates are deliberately
 omitted; order is by risk and dependency, not by calendar.
@@ -30,20 +30,15 @@ omitted; order is by risk and dependency, not by calendar.
 
 ## 2. P0 — Correctness and trust
 
-### P0.1 Fix shadowed CSV routes
+### P0.1 Fix shadowed CSV routes — **Done (2 December 2026)**
 
-**Current:** `GET /api/admin/customers/:id` is registered before
-`GET /api/admin/customers/export.csv`, and `GET /api/admin/appointments/:id` before
-`GET /api/admin/appointments/export.csv`. Express matches the parameterised route first, so both CSV
-links return 404. `sales/export.csv` is unaffected.
+The static routes are now registered before the parameterised ones:
+`GET /api/admin/appointments/export.csv` precedes `/appointments/:id`, and
+`GET /api/admin/customers/export.csv` precedes `/customers/:id`. Both return a CSV with the expected
+headers; the sales export is unaffected. Verified in `server/routes/admin.js`.
 
-**Target:** Register static export routes before parameterised routes, or constrain `:id` with a
-pattern. Verify each link downloads a file with the expected headers.
-
-**Files:** `server/routes/admin.js`, `public/js/admin.js` (link targets), `docs/FEATURES.md`.
-
-**Acceptance:** All three CSV exports return `200` with `text/csv` and a non-empty header row; a
-request for a genuinely unknown ID still returns `404`.
+The remaining correctness items are P0.2 onwards. Treatwell booking import is separately blocked by
+the `appointments.source` CHECK and is tracked in `PROJECT_OVERVIEW.md` §12 and `FEATURES.md`.
 
 ### P0.2 Make breaks reduce availability
 
@@ -326,7 +321,7 @@ with a deliberate decision:
 
 ## 7. Suggested order
 
-1. P0.1 CSV routes, P0.5 local dates, P0.4 reporting reconciliation.
+1. P0.5 local dates, P0.4 reporting reconciliation. (P0.1 CSV routes is done.)
 2. P0.2 breaks, P0.3 online flag, P0.6 quiet hours, P0.7 loyalty decision.
 3. P1.1 tests/CI, P1.2 migrations, P1.5 backups.
 4. P1.3 users, P1.4 CSRF.

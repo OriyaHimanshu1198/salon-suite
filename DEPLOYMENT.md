@@ -3,7 +3,7 @@
 ## Quick Start (Development)
 
 ```bash
-git clone https://github.com/your-username/salon-suite.git
+git clone https://github.com/OriyaHimanshu1198/salon-suite.git
 cd salon-suite
 npm install
 npm run dev
@@ -14,8 +14,8 @@ npm run dev
 
 ### 1. Server Requirements
 - Ubuntu 22.04+ / Debian 12+
-- Node.js 22+ (install via NodeSource or nvm)
-- SQLite 3 (included in Node 22+)
+- Node.js 22.5+ (install via NodeSource or nvm)
+- SQLite 3 (included in Node 22.5+)
 - 512 MB RAM minimum, 1 GB recommended
 - 2 GB disk space (DB + backups)
 
@@ -35,7 +35,7 @@ npm --version
 sudo mkdir -p /opt/salon-suite
 sudo chown $USER:$USER /opt/salon-suite
 cd /opt/salon-suite
-git clone https://github.com/your-username/salon-suite.git .
+git clone https://github.com/OriyaHimanshu1198/salon-suite.git .
 npm ci --omit=dev
 ```
 

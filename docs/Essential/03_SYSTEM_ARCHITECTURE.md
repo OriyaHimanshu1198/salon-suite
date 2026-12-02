@@ -1,4 +1,7 @@
 # 03 System Architecture
+
+> **Document status (2 December 2026):** This is a historical design or planning note. Current behaviour is documented in `docs/FEATURES.md`, `docs/DATABASE.md`, `docs/WORKFLOW.md` and `docs/PROJECT_OVERVIEW.md`; where this file disagrees, those documents and the code win.
+
 Frontend, backend and database structure.
 
 ## Backend

@@ -65,7 +65,8 @@ Notes:
 - `end` returned to the client is the **service end**, not including buffer; buffer stays internal so the next slot can start on time.
 - The same person may serve back-to-back bookings with zero gap if buffer = 0.
 - "Any staff" returns one slot per start time with the chosen stylist's name, so the client still sees who they got.
-- Availability is cached 30 s per `(serviceIds, staffId, month)`.
+- Availability is recomputed per request; there is no server-side cache. The admin calendar auto-refreshes
+  every 30 seconds, which is a UI poll rather than cached availability.
 - An empty result also includes `reason` (`past`, `too_far`, `closed`, `no_staff`, `not_qualified`,
   `no_shift`, `fully_booked`) and a human-readable `message` so the admin can explain the gap.
 - `ignoreNotice` is used only by `GET /api/admin/availability` and desk bookings. It removes the
