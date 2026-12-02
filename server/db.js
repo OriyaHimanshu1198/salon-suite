@@ -19,18 +19,32 @@ export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL');
 db.exec('PRAGMA foreign_keys = ON');
 db.exec('PRAGMA busy_timeout = 5000');
+db.exec('PRAGMA wal_autocheckpoint = 1');
 
 /* ── tiny query helpers ─────────────────────────────────────────────────── */
 
+export function checkpoint() {
+  try {
+    db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+  } catch {
+    /* ignore if busy */
+  }
+}
+
 export const q = (sql, ...params) => db.prepare(sql).all(...params);
 export const q1 = (sql, ...params) => db.prepare(sql).get(...params);
-export const run = (sql, ...params) => db.prepare(sql).run(...params);
+export const run = (sql, ...params) => {
+  const result = db.prepare(sql).run(...params);
+  checkpoint();
+  return result;
+};
 
 export function tx(fn) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const out = fn();
     db.exec('COMMIT');
+    checkpoint();
     return out;
   } catch (err) {
     try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
@@ -61,8 +75,18 @@ CREATE TABLE IF NOT EXISTS services (
   description TEXT NOT NULL DEFAULT '', duration_min INTEGER NOT NULL,
   buffer_min INTEGER NOT NULL DEFAULT 10, price_pence INTEGER NOT NULL,
   deposit_pence INTEGER NOT NULL DEFAULT 0, online_bookable INTEGER NOT NULL DEFAULT 1,
+  widget_bookable INTEGER NOT NULL DEFAULT 1, internal_only INTEGER NOT NULL DEFAULT 0,
+  fine_print TEXT NOT NULL DEFAULT '', discount_offer_id TEXT,
   active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS service_options (
+  id TEXT PRIMARY KEY,
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, duration_min INTEGER NOT NULL, price_pence INTEGER NOT NULL,
+  sale_price_pence INTEGER, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_service_options_service ON service_options(service_id);
 
 CREATE TABLE IF NOT EXISTS staff_skills (
   staff_id TEXT NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
@@ -78,6 +102,7 @@ CREATE TABLE IF NOT EXISTS customers (
   allergies TEXT NOT NULL DEFAULT '', formula_notes TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '', whatsapp_opt_in INTEGER NOT NULL DEFAULT 1,
   marketing_opt_in INTEGER NOT NULL DEFAULT 0, consent_at TEXT,
+  gender TEXT NOT NULL DEFAULT '', language TEXT NOT NULL DEFAULT '',
   loyalty_points INTEGER NOT NULL DEFAULT 0, total_spend_pence INTEGER NOT NULL DEFAULT 0,
   visit_count INTEGER NOT NULL DEFAULT 0, last_visit_at TEXT, created_at TEXT NOT NULL
 );
@@ -111,6 +136,7 @@ CREATE TABLE IF NOT EXISTS shifts (
   id TEXT PRIMARY KEY, staff_id TEXT NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
   work_date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL,
   break_min INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual',
   created_at TEXT NOT NULL, UNIQUE (staff_id, work_date, start_time)
 );
 CREATE INDEX IF NOT EXISTS idx_shifts_date ON shifts(work_date);
@@ -121,6 +147,13 @@ CREATE TABLE IF NOT EXISTS time_off (
   type TEXT NOT NULL DEFAULT 'holiday', reason TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'approved', created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS calendar_blocks (
+  id TEXT PRIMARY KEY, staff_id TEXT NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+  block_date TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '', created_by TEXT, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_blocks_date ON calendar_blocks(block_date);
 
 CREATE TABLE IF NOT EXISTS opening_hours (
   weekday INTEGER PRIMARY KEY, open_time TEXT, close_time TEXT, closed INTEGER NOT NULL DEFAULT 0
@@ -251,6 +284,25 @@ CREATE INDEX IF NOT EXISTS idx_treatwell_mappings_status ON treatwell_mappings(s
 `;
 
 db.exec(SCHEMA);
+// Ensure categories table exists for service categories
+db.exec(`CREATE TABLE IF NOT EXISTS categories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);`);
+
+// Seed categories from existing services if categories table is empty
+try {
+  const catCount = q1('SELECT COUNT(*) AS n FROM categories')?.n || 0;
+  if (catCount === 0) {
+    const existingCats = q("SELECT DISTINCT category FROM services WHERE category IS NOT NULL AND category != ''");
+    let cIdx = 1;
+    for (const row of existingCats) {
+      run('INSERT OR IGNORE INTO categories (id, name, created_at) VALUES (?, ?, ?)', `cat_${cIdx++}`, row.category, new Date().toISOString());
+    }
+  }
+} catch { /* ignore */ }
 
 /* ── migrations for databases created before this schema ────────────────── */
 
@@ -266,10 +318,29 @@ ensureColumn('appointments', 'package_purchase_id', 'TEXT');
 ensureColumn('appointments', 'treatwell_booking_id', 'TEXT');
 ensureColumn('customers', 'qr_code', 'TEXT');
 ensureColumn('customers', 'treatwell_customer_id', 'TEXT');
+ensureColumn('customers', 'gender', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('customers', 'language', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('package_purchases', 'approved_at', 'TEXT');
 ensureColumn('package_purchases', 'approved_by', 'TEXT');
 ensureColumn('package_purchases', 'status', "TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','cancelled','completed'))");
 ensureColumn('package_purchases', 'service_id', 'TEXT REFERENCES services(id) ON DELETE SET NULL');
+ensureColumn('services', 'widget_bookable', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('shifts', 'source', "TEXT NOT NULL DEFAULT 'manual'");
+ensureColumn('services', 'internal_only', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('services', 'fine_print', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('services', 'discount_offer_id', 'TEXT');
+ensureColumn('categories', 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
+
+// Give legacy categories a stable starting order (alphabetical) once.
+try {
+  const unordered = q1('SELECT COUNT(*) AS n FROM categories WHERE sort_order = 0')?.n || 0;
+  const total = q1('SELECT COUNT(*) AS n FROM categories')?.n || 0;
+  if (total > 1 && unordered === total) {
+    q('SELECT id FROM categories ORDER BY name').forEach((row, index) => {
+      run('UPDATE categories SET sort_order = ? WHERE id = ?', index + 1, row.id);
+    });
+  }
+} catch { /* ignore */ }
 
 // Backfill qr_code for existing customers
 const customersWithoutQR = q("SELECT id FROM customers WHERE qr_code IS NULL OR qr_code = ''");
@@ -284,6 +355,74 @@ try {
 } catch (e) {
   console.warn('QR code unique index:', e.message);
 }
+
+/* ── customer search: indexes + FTS5 trigram index ──────────────────────── */
+
+// Older dev databases may hold a name index without the id tie-breaker.
+try {
+  const legacy = q1("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_customers_name'");
+  if (legacy && !/\bid\b/i.test(legacy.sql)) {
+    db.exec('DROP INDEX IF EXISTS idx_customers_name; DROP INDEX IF EXISTS idx_customers_last_name;');
+  }
+} catch { /* ignore */ }
+
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_customers_name
+  ON customers(first_name COLLATE NOCASE, last_name COLLATE NOCASE, id);
+CREATE INDEX IF NOT EXISTS idx_customers_last_name
+  ON customers(last_name COLLATE NOCASE, first_name COLLATE NOCASE, id);
+CREATE INDEX IF NOT EXISTS idx_customers_email
+  ON customers(email COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_customers_created
+  ON customers(created_at);
+CREATE INDEX IF NOT EXISTS idx_customers_last_visit
+  ON customers(last_visit_at);
+CREATE INDEX IF NOT EXISTS idx_customers_spend
+  ON customers(total_spend_pence);
+CREATE INDEX IF NOT EXISTS idx_customers_visits
+  ON customers(visit_count);
+CREATE INDEX IF NOT EXISTS idx_customers_marketing
+  ON customers(marketing_opt_in);
+`);
+
+let customerFts = false;
+try {
+  db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS customer_search USING fts5(
+    id UNINDEXED, first_name, last_name, phone, email, tokenize='trigram'
+  );`);
+
+  // Rebuild once if the index is missing rows (first run, or a legacy database).
+  const customerCount = q1('SELECT COUNT(*) AS n FROM customers')?.n || 0;
+  const indexedCount = q1('SELECT COUNT(*) AS n FROM customer_search')?.n || 0;
+  if (customerCount !== indexedCount) {
+    tx(() => {
+      db.exec('DELETE FROM customer_search');
+      db.exec(`INSERT INTO customer_search (id, first_name, last_name, phone, email)
+               SELECT id, first_name, last_name, phone, email FROM customers`);
+    });
+  }
+
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS customers_search_ai AFTER INSERT ON customers BEGIN
+      INSERT INTO customer_search (id, first_name, last_name, phone, email)
+      VALUES (new.id, new.first_name, new.last_name, new.phone, new.email);
+    END;
+    CREATE TRIGGER IF NOT EXISTS customers_search_au
+      AFTER UPDATE OF first_name, last_name, phone, email ON customers BEGIN
+      DELETE FROM customer_search WHERE id = old.id;
+      INSERT INTO customer_search (id, first_name, last_name, phone, email)
+      VALUES (new.id, new.first_name, new.last_name, new.phone, new.email);
+    END;
+    CREATE TRIGGER IF NOT EXISTS customers_search_ad AFTER DELETE ON customers BEGIN
+      DELETE FROM customer_search WHERE id = old.id;
+    END;
+  `);
+  customerFts = true;
+} catch (e) {
+  console.warn('Customer search index unavailable; falling back to LIKE:', e.message);
+}
+
+export const customerFtsReady = () => customerFts;
 
 /* ── settings ───────────────────────────────────────────────────────────── */
 

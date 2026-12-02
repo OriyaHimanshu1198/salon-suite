@@ -235,7 +235,8 @@ Spacing follows a practical 4/8 px rhythm: `0.3rem`, `0.5rem`, `0.8rem`, `1rem`,
 - Errors use `--bad`; invalid inputs get `aria-invalid="true"`.
 - `.form-grid` is responsive auto-fit; `.full` spans all columns.
 - Checkboxes use `.check` with a label beside the box.
-- Multi-select service pickers are native `<select multiple>` with a hint to Ctrl/Cmd-click.
+- Multi-select service pickers use `.svc-picker`: a search field, type-filtered checkbox results, and
+  removable selected chips. Search by service name or category; Enter adds the first match.
 
 ### 5.4 Tabs
 

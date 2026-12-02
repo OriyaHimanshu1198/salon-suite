@@ -55,9 +55,10 @@ export function upsertCustomer(input, { actor = null } = {}) {
 export function createBooking({
   serviceIds, staffId = 'any', start, customer, notes = '', internalNotes = '',
   source = 'online', status = null, depositPence = 0, depositMethod = '', actor = null, ip = '',
+  allowNow = false,
 }) {
   const bundle = serviceBundle(serviceIds);
-  const slot = assertBookable({ serviceIds, staffId, startIso: start });
+  const slot = assertBookable({ serviceIds, staffId, startIso: start, allowNow });
   const cust = upsertCustomer(customer, { actor });
   const chosenStaff = slot.staff;
   const finalStatus = status || (getSetting('booking.auto_confirm') === '1' ? 'confirmed' : 'pending');
@@ -204,12 +205,12 @@ export function setStatus(appointmentId, status, { reason = '', actor = null, ip
   return getAppointment(appointmentId);
 }
 
-export function reschedule(appointmentId, { start, staffId = null, serviceIds = null, actor = null, ip = '' }) {
+export function reschedule(appointmentId, { start, staffId = null, serviceIds = null, actor = null, ip = '', allowNow = false }) {
   const a = q1('SELECT * FROM appointments WHERE id = ?', appointmentId);
   if (!a) throw new HttpError(404, 'not_found', 'Booking not found');
   const items = q('SELECT * FROM appointment_items WHERE appointment_id = ? ORDER BY sort_order', appointmentId);
   const ids = serviceIds?.length ? serviceIds : items.map((i) => i.service_id);
-  const slot = assertBookable({ serviceIds: ids, staffId: staffId || a.staff_id, startIso: start });
+  const slot = assertBookable({ serviceIds: ids, staffId: staffId || a.staff_id, startIso: start, allowNow });
   const bundle = serviceBundle(ids);
 
   tx(() => {

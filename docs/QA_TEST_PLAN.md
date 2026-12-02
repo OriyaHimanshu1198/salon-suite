@@ -71,6 +71,12 @@
 | AD-12 | Upcoming birthdays | Next 7 days listed | |
 | AD-13 | Team sales | Per-staff revenue for today | |
 | AD-14 | Quick actions | New booking, block time, mark arrived/complete/no-show | |
+| AD-15 | Service picker | Type name/category filters results; Enter adds first match; chips remove; time reloads | |
+| AD-16 | Calendar walk-in | + Add → Walk-in opens today, next free time selected, source Walk-in; saves to a free slot | |
+| AD-17 | Walk-in notice | Desk can book a slot inside the online notice window; online booking still refuses it | |
+| AD-18 | Walk-in guards | A past slot or an occupied slot is refused even for the desk | |
+| AD-27 | Flexible walk-in time | Arrival time pre-fills with the salon clock; saving `16:01` starts the session at 16:01, not a 15-minute slot | |
+| AD-28 | Next free slot | "Use next free slot" fills the first available start when the typed minute does not fit | |
 
 #### Calendar
 | ID | Test Case | Expected | Pass/Fail |
@@ -86,12 +92,15 @@
 #### Clients
 | ID | Test Case | Expected | Pass/Fail |
 |----|-----------|----------|-----------|
-| AD-30 | List clients | Search, filter by segment (VIP, Lapsed, etc.) | |
+| AD-30 | List clients | Search, filter by segment (VIP, Lapsed, etc.); pager shows the total and page count | |
 | AD-31 | View client | Profile, history, notifications, upcoming | |
 | AD-32 | Create client | Form validation, duplicate phone blocked | |
 | AD-33 | Edit client | Update fields, consent flags | |
 | AD-34 | Delete client (Owner) | Cascades appointments, notifications, waitlist | |
 | AD-35 | Export CSV | Downloads clients.csv with correct columns | |
+| AD-36 | Client pagination | With 10,000+ clients, first/prev/next/last and page size load the correct slice with no duplicate rows | |
+| AD-37 | Client live search | 3+ character terms search name, phone and email quickly; 1–2 character terms still find matches; clearing restores page 1 | |
+| AD-38 | Client sorting | Name, last name, newest, recent visits, spend and most visits reorder results and reset to page 1 | |
 
 #### Packages (Admin)
 | ID | Test Case | Expected | Pass/Fail |
@@ -123,6 +132,10 @@
 | AD-63 | Pattern fill | Generates from recent history | |
 | AD-64 | Time-off request | Staff=pending, Manager=approved | |
 | AD-65 | Conflict detection | Shows double-booking, leave overlap, unrostered | |
+| AD-66 | Rota matrix | Opening-hours row, weekly totals, recurring/custom highlighting | |
+| AD-67 | Cell popover | Edit day / Add time off / New schedule open with the right prefill | |
+| AD-68 | Recurring schedule | Weekly pattern writes all weeks; clashes skipped; all-clash returns 409 | |
+| AD-69 | Team directory and access | Pills match the linked login; owner changes role; self/last-owner blocked | |
 
 #### Messages (WhatsApp)
 | ID | Test Case | Expected | Pass/Fail |

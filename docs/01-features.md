@@ -67,6 +67,10 @@ Status legend: **DONE** = shipped in this build, **NEXT** = designed, not built.
 | D8 | Utilisation report | Booked minutes ÷ rostered minutes per staff per week | DONE |
 | D9 | Commission report | Completed revenue × commission % per staff per period | DONE |
 | D10 | Drag-and-drop rota | Visual drag of shift blocks | NEXT |
+| D11 | Rota matrix | Monday–Sunday grid with opening-hours row, per-staff weekly totals and clickable day cells | DONE |
+| D12 | Recurring schedule | Weekly pattern for 1–26 weeks with per-occurrence overlap validation | DONE |
+| D13 | Team directory | Staff cards with access/capability pills and an Add team member action | DONE |
+| D14 | Access editing | Owner-only role/active changes for existing linked logins, with lockout guards and audit | DONE |
 
 ## E. WhatsApp notifications
 

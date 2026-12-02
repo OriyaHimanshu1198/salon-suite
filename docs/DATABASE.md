@@ -119,10 +119,44 @@ No user-management UI exists; accounts come from the seed.
 | `buffer_min` | INTEGER | NOT NULL, `10` | **Maximum** buffer is used for availability |
 | `price_pence` | INTEGER | NOT NULL | Integer pence |
 | `deposit_pence` | INTEGER | NOT NULL, `0` | Recorded, not charged online |
-| `online_bookable` | INTEGER | NOT NULL, `1` | Stored but not enforced by public availability |
-| `active` | INTEGER | NOT NULL, `1` | Inactive services are hidden |
+| `online_bookable` | INTEGER | NOT NULL, `1` | Public booking flow; internal-only services are excluded |
+| `widget_bookable` | INTEGER | NOT NULL, `1` | Embeddable widget and Treatwell-style channels |
+| `internal_only` | INTEGER | NOT NULL, `0` | Hides the service from every public payload |
+| `fine_print` | TEXT | NOT NULL, `''` | Preparation, aftercare and cancellation notes |
+| `discount_offer_id` | TEXT | | Optional link to `offers(id)`; drives the sale price and badge |
+| `active` | INTEGER | NOT NULL, `1` | Inactive services are archived, not deleted |
 | `sort_order` | INTEGER | NOT NULL, `0` | |
 | `created_at` | TEXT | NOT NULL | |
+
+`duration_min` and `price_pence` mirror the **first** row in `service_options`, so every existing
+consumer (booking engine, public payload, imports) keeps working unchanged.
+
+### 3.3.1 `service_options`
+
+| Column | Type | Constraints / default | Notes |
+|---|---|---|---|
+| `id` | TEXT | PK | `svo_…` |
+| `service_id` | TEXT | NOT NULL, FK `services(id)` ON DELETE CASCADE | |
+| `name` | TEXT | NOT NULL | Pricing level label, e.g. `Standard`, `Long hair` |
+| `duration_min` | INTEGER | NOT NULL | Minutes |
+| `price_pence` | INTEGER | NOT NULL | Regular price, integer pence |
+| `sale_price_pence` | INTEGER | | Optional explicit sale price |
+| `sort_order` | INTEGER | NOT NULL, `0` | First row is the default |
+| `created_at` | TEXT | NOT NULL | |
+
+Indexed by `service_id`. A service with no rows is presented with a synthetic `Standard` option
+derived from the parent row, so the API shape is stable.
+
+### 3.3.2 `categories`
+
+| Column | Type | Constraints / default | Notes |
+|---|---|---|---|
+| `id` | TEXT | PK | `cat_…` |
+| `name` | TEXT | NOT NULL, UNIQUE | Matches `services.category` by name |
+| `sort_order` | INTEGER | NOT NULL, `0` | Category header order in the Service Menu |
+| `created_at` | TEXT | NOT NULL | |
+
+Renaming a category rewrites `services.category` for every linked service.
 
 ### 3.4 `staff_skills`
 
@@ -217,6 +251,7 @@ Index: `idx_items_appt (appointment_id)`.
 | `end_time` | TEXT | NOT NULL | `HH:MM` salon-local |
 | `break_min` | INTEGER | NOT NULL, `0` | Used in utilisation, **not** availability |
 | `notes` | TEXT | NOT NULL, `''` | |
+| `source` | TEXT | NOT NULL, `'manual'` | `manual`, `recurring`, `copy`, `pattern`; drives matrix highlighting |
 | `created_at` | TEXT | NOT NULL | |
 
 Unique `(staff_id, work_date, start_time)`; index `idx_shifts_date (work_date)`.
@@ -585,6 +620,13 @@ Seeded templates: `booking_confirmed`, `reminder_24h`, `booking_cancelled`,
   so utilisation can exceed 100% in edge cases.
 - `expirePurchases()` is lazy: it updates stale `active` purchases whenever purchases are read,
   checked or redeemed. There is no scheduled expiry job.
+- Customer search uses `customer_search`, an FTS5 trigram virtual table over first name, last name,
+  phone and email, kept in sync by the `customers_search_ai`, `_au` and `_ad` triggers. The B-tree
+  indexes `idx_customers_name`, `idx_customers_last_name`, `idx_customers_email`,
+  `idx_customers_created`, `idx_customers_last_visit`, `idx_customers_spend`,
+  `idx_customers_visits` and `idx_customers_marketing` back sorting and segment filters.
+- The FTS table is rebuilt once at startup when its row count differs from `customers`. If the
+  trigram tokenizer is unavailable, search falls back to `LIKE` and the app still starts.
 
 ---
 

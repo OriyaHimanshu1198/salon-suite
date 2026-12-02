@@ -24,7 +24,7 @@ A salon typically runs on a paper diary, a WhatsApp group, and an Instagram page
 | Booking engine | Real availability from opening hours × rota × existing bookings |
 | Client book | Contact details, preferences, allergies, visit history, spend, consent flags |
 | Staff records | Skills, working pattern, time off, commission, colour coding |
-| Rota builder | Weekly shifts per staff member, conflict detection, copy-forward |
+| Rota builder | Monday–Sunday matrix with opening hours, weekly totals, recurring schedules, conflict detection, copy-forward and a team directory |
 | WhatsApp | Confirmations, 24h reminders, cancellations, waitlist and campaign broadcasts |
 | Website manager | Edit hero copy, contact details and promotions without touching code |
 | Management dashboard | Today's schedule, revenue, utilisation, no-show rate, top services |

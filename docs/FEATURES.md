@@ -110,8 +110,8 @@ POST /api/public/waitlist
 | D5 | Upcoming birthdays | Next seven days | Done |
 | D6 | Team sales snapshot | Staff sales report for the selected day | Done |
 | D7 | Birthday job trigger | `POST /birthdays/run`, optional `force` | Done |
-| D8 | Calendar view | One column per active staff member, shift window, appointment cards | Done |
-| D9 | New booking modal | Client search, services, stylist, date, availability-driven time | Done |
+| D8 | Calendar view | Day view: one column per active staff member, shift window, appointment cards. Week view: seven day columns with appointment cards, staff coverage per day, week navigation and per-day add button. Click empty time or **+ Add → Walk-in** to book today at the exact arrival minute (pre-filled from the salon clock) | Done |
+| D9 | New booking modal | Client search, search-first service picker with removable chips, qualified-stylist filter, date, availability-driven time with count and no-slot reason | Done |
 | D10 | Appointment modal | Notes, internal notes, payment, package redemption, details | Done |
 | D11 | Drag-and-drop diary | Not implemented | Not built |
 
@@ -129,7 +129,7 @@ POST /api/public/waitlist
 | AP6 | Completion side effects | Visit count, spend, loyalty points, last visit, auto-record unpaid total | Done |
 | AP7 | Payment recording | `POST /appointments/:id/payment`; adds to `paid_pence` | Done |
 | AP8 | Cancellation side effects | Cancellation message, internal alert, waitlist notices | Done |
-| AP9 | Appointment CSV | Route exists but is shadowed by `/appointments/:id` | Partial |
+| AP9 | Appointment CSV | `GET /appointments/export.csv`; registered before `/appointments/:id` | Done |
 | AP10 | Refunds | No refund processing | Not built |
 
 ---
@@ -138,18 +138,19 @@ POST /api/public/waitlist
 
 | ID | Feature | Implementation | Status |
 |---|---|---|---|
-| C1 | Client list | Search by name, phone or email; limit 200 default, 500 max | Done |
+| C1 | Client list | Search by name, phone or email; server-side pagination (`page`, `limit`, `sort`), 50 per page default; FTS5 trigram index | Done |
 | C2 | Segments | all, vip, colour, nails, new, lapsed, marketing, consent | Done |
 | C3 | Create client | First name and phone required; duplicate phone rejected | Done |
 | C4 | Edit client | Contact, DOB, address, tags, preferred staff, allergies, formula, notes, consents | Done |
 | C5 | Client detail | Profile, appointment history, notifications, next appointment, packages | Done |
 | C6 | Consent tracking | `consent_at` refreshed when either opt-in changes | Done |
 | C7 | GDPR erase | Owner only; transactional delete of client and dependent rows | Done |
-| C8 | Client CSV | Route exists but is shadowed by `/customers/:id` | Partial |
+| C8 | Client CSV export | `GET /customers/export.csv`; registered before `/customers/:id` | Done |
 | C9 | Loyalty accrual | Points on completion at `loyalty.points_per_pound` | Done |
 | C10 | Loyalty redemption | No endpoint or UI | Not built |
 | C11 | Client merge | Duplicate phones are blocked, not merged | Not built |
 | C12 | Marketing automation | Manual broadcasts only | Not built |
+| C13 | Client CSV import | `POST /customers/import`; header aliases, per-row validation report, duplicate phones skipped (never overwritten), WhatsApp and marketing consent imported as off, template download | Done |
 
 ---
 
@@ -157,12 +158,18 @@ POST /api/public/waitlist
 
 | ID | Feature | Implementation | Status |
 |---|---|---|---|
-| S1 | Service list | Active and inactive, grouped by category | Done |
-| S2 | Create/update service | Name, category, description, duration, buffer, price, deposit, online flag, order | Done |
-| S3 | Deactivate service | `DELETE /services/:id` sets `active = 0` | Done |
+| S1 | Service menu | Sub-nav (Services / Pricing Levels / Discounts), horizontal category pills, active/archived filter, grouped service cards | Done |
+| S2 | Service card | Status pills, discount badge, nested pricing rows with regular and sale price, zero-price warning | Done |
+| S3 | Create/update service | Four-tab modal: Services and Pricing, Description, Fine print, Distribution; footer Cancel / Archive / Save | Done |
+| S3a | Pricing levels | Unlimited per-service duration/price rows with optional sale price; first row is the default booking duration and price | Done |
+| S3b | Team assignment | Select-all plus per-staff checkboxes, stored in `staff_skills` | Done |
+| S3c | Category order | Category headers reorder with up/down controls via `POST /categories/reorder` | Done |
+| S3d | Archive/restore | `PATCH /services/:id` with `active`; archived services stay in history | Done |
 | S4 | Staff list | Active and inactive, skills, commission, login link | Done |
 | S5 | Create/update staff | Profile, colour, employment type, commission, skills, order | Done |
 | S6 | Deactivate staff | `DELETE /staff/:id` sets `active = 0` | Done |
+| S6a | Team directory | Rota sub-tab listing every member with avatar, role, access pills, services count and commission; each card opens the profile editor | Done |
+| S6b | Access editing | Owner-only `PATCH /staff/:id/access` updates the role and active flag of an existing linked login, with self-lockout and last-owner guards and an audit entry | Done |
 | S7 | Staff photo upload | Initials avatars and accent colours only | Not built |
 | S8 | Payroll export | Commission shown in sales only | Not built |
 
@@ -182,6 +189,12 @@ POST /api/public/waitlist
 | R8 | Conflict warnings | Shift overlap, leave overlap, outside hours, unrostered booking | Done |
 | R9 | Drag-and-drop rota | Not implemented | Not built |
 | R10 | Break-aware booking | Breaks affect utilisation but not availability | Partial |
+| R11 | Rota matrix | Monday–Sunday columns with staff avatar, role and `n.n hrs/week` totals | Done |
+| R12 | Opening-hours summary | Top row read from `opening_hours`; closed days labelled "Closed" | Done |
+| R13 | Day cell popover | Header with staff name and day/date plus **Edit day**, **Add time off** and **New schedule** | Done |
+| R14 | Recurring schedule | Weekly pattern for 1–26 weeks; every occurrence is validated before any write | Done |
+| R15 | Shift provenance | `shifts.source` (`manual`, `recurring`, `copy`, `pattern`) highlights recurring series and custom overrides | Done |
+| R16 | Week range stepper | `DD/MM/YYYY - DD/MM/YYYY` range with previous, next and This week | Done |
 
 ---
 
@@ -322,27 +335,34 @@ POST /api/public/waitlist
 | POST | `/api/admin/customers` | desk | Create |
 | PATCH | `/api/admin/customers/:id` | desk | Update |
 | DELETE | `/api/admin/customers/:id` | owner | GDPR erase |
-| GET | `/api/admin/customers/export.csv` | auth | Intended CSV; currently shadowed |
-| GET | `/api/admin/appointments/export.csv` | manage | Intended CSV; currently shadowed |
+| POST | `/api/admin/customers/import` | desk | Import clients from CSV text |
+| GET | `/api/admin/customers/export.csv` | desk | Client CSV export |
+| GET | `/api/admin/appointments/export.csv` | manage | Appointment CSV export |
 
 ### 14.4 Admin — catalogue, rota, website
 
 | Method | Path | Gate | Purpose |
 |---|---|---|---|
-| GET | `/api/admin/services` | auth | List |
-| POST | `/api/admin/services` | manage | Create |
-| PATCH | `/api/admin/services/:id` | manage | Update |
-| DELETE | `/api/admin/services/:id` | manage | Deactivate |
+| GET | `/api/admin/services` | auth | List with pricing options, team and linked discount |
+| POST | `/api/admin/services` | manage | Create (options, team, distribution) |
+| PATCH | `/api/admin/services/:id` | manage | Update, archive/restore |
+| DELETE | `/api/admin/services/:id` | manage | Permanently remove |
+| GET | `/api/admin/categories` | auth | Categories with service counts, ordered |
+| POST | `/api/admin/categories` | manage | Create category |
+| POST | `/api/admin/categories/reorder` | manage | Persist header order |
+| PATCH | `/api/admin/categories/:id` | manage | Rename/reorder category |
 | GET | `/api/admin/staff` | auth | List |
 | POST | `/api/admin/staff` | manage | Create |
 | PATCH | `/api/admin/staff/:id` | manage | Update |
 | DELETE | `/api/admin/staff/:id` | manage | Deactivate |
+| PATCH | `/api/admin/staff/:id/access` | owner | Change role/active for a linked login |
 | GET | `/api/admin/rota` | auth | Week view |
 | POST | `/api/admin/rota` | manage | Create shift |
 | PATCH | `/api/admin/rota/:id` | manage | Update shift |
 | DELETE | `/api/admin/rota/:id` | manage | Delete shift |
 | POST | `/api/admin/rota/copy` | manage | Copy week |
 | POST | `/api/admin/rota/template` | manage | Pattern fill |
+| POST | `/api/admin/rota/recurring` | manage | Create a weekly shift pattern |
 | GET | `/api/admin/timeoff` | auth | List |
 | POST | `/api/admin/timeoff` | auth | Request |
 | PATCH | `/api/admin/timeoff/:id` | manage | Approve/decline |
@@ -419,5 +439,6 @@ The following are **not** in the current build and should not be described as ex
 - Loyalty redemption, client merge, marketing automation.
 - Multi-branch, multi-currency, multi-language.
 - Native apps, PWA, offline mode.
-- User administration, password reset, MFA, CSRF tokens.
+- User account creation, password reset, MFA, CSRF tokens. Access editing is limited to changing the
+  role or active flag of an existing linked login.
 - Automated tests, linter, CI, scheduled backups.

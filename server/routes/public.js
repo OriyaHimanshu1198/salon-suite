@@ -22,7 +22,7 @@ publicRouter.use(readLimiter);
 
 export function publicSite() {
   const today = todayIn(tz());
-  const services = q('SELECT * FROM services WHERE active = 1 ORDER BY sort_order');
+  const services = q('SELECT * FROM services WHERE active = 1 AND internal_only = 0 ORDER BY sort_order');
   const staff = q('SELECT id,name,title,bio,colour,sort_order FROM staff WHERE active = 1 ORDER BY sort_order');
   const skills = q('SELECT staff_id, service_id FROM staff_skills');
   for (const member of staff) {
@@ -89,7 +89,7 @@ export function publicSite() {
 publicRouter.get('/site', (req, res) => res.json(publicSite()));
 
 publicRouter.get('/services', (req, res) => {
-  res.json(q('SELECT * FROM services WHERE active = 1 ORDER BY sort_order'));
+  res.json(q('SELECT * FROM services WHERE active = 1 AND internal_only = 0 ORDER BY sort_order'));
 });
 
 publicRouter.get('/staff', (req, res) => {
@@ -103,7 +103,7 @@ publicRouter.get('/reviews', (req, res) => {
 
 publicRouter.get('/packages', (req, res) => {
   // Return active packages for display (customer view)
-  const packages = q('SELECT id,name,category,description,duration_min,price_pence FROM services WHERE active = 1 AND online_bookable = 1 ORDER BY sort_order');
+  const packages = q('SELECT id,name,category,description,duration_min,price_pence FROM services WHERE active = 1 AND online_bookable = 1 AND internal_only = 0 ORDER BY sort_order');
   res.json({ packages });
 });
 

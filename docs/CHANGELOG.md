@@ -12,6 +12,117 @@ change.
 
 ## [Unreleased]
 
+### Added - 2 December 2026
+
+- Clients list now uses server-side pagination: `GET /api/admin/customers` accepts `page`
+  (default 1), `limit` (default 50, maximum 200) and `sort` (`name`, `last_name`, `recent`,
+  `last_visit`, `spend`, `visits`) and returns a `pagination` object with `page`, `limit`, `total`,
+  `totalPages`, `from`, `to`, `hasPrev` and `hasNext`. The Clients view adds a sort selector, a
+  page-size selector and first/previous/next/last controls.
+- Live client search is indexed with an SQLite FTS5 trigram table (`customer_search`) over first
+  name, last name, phone and email, plus B-tree indexes for name, email, created date, last visit,
+  spend, visits and marketing consent. Terms of three or more characters use FTS; shorter terms fall
+  back to `LIKE`. Insert, update and delete triggers keep the FTS rows current, and the index is
+  rebuilt once at startup if its row count differs from `customers`.
+- The Sell a package dialog now searches clients by name or phone instead of loading a 200-row
+  dropdown, so it works with large client books.
+- Benchmarked on a scratch database with 12,000 clients: first and mid pages load in 2–10 ms,
+  a 12,000-row last page in about 60 ms, and typical live searches in 3–20 ms (local SQLite).
+
+### Changed - 1 December 2026
+
+- **New booking** service selection is now search-first: type part of a service name or category,
+  press Enter or click a result to add it, and remove choices from the selected chips. Availability
+  still reloads on every change. The old Ctrl/Cmd-click multi-select list is gone.
+- The stylist dropdown now only lists team members qualified for **all** selected services, so an
+  unqualified choice can no longer produce a dead-end "No slots that day".
+- The Time step shows how many times are available and, when none are, an explicit reason
+  (closed, no shift, no qualified stylist, fully booked, too soon or outside the booking window).
+- `GET /api/public/availability` returns `reason` and `message` alongside an empty `slots` array.
+- Calendar walk-ins: **+ Add → Walk-in** opens the Add to Calendar drawer on today with the next free
+  time selected and booking type set to Walk-in. The drawer reads `GET /api/admin/availability`, so
+  the desk can use the free hours still left today; online booking still enforces the 2-hour notice.
+  Past slots and occupied slots remain blocked, and the booking is saved with source `walkin`.
+- Walk-in start times are flexible: choosing **Walk-in** swaps the 15-minute slot list for an
+  **Arrival time** field pre-filled with the current salon time (for example `16:01`), so the booking
+  starts at the minute the client arrived rather than snapping to a slot. **Use next free slot**
+  fills the first free start when the exact time does not fit. Repeat is disabled for walk-ins.
+- The Add to Calendar drawer now has a **Booking type** field (Desk booking, Walk-in, Phone) and a
+  live availability hint showing how many times remain or why none do.
+
+### Added - 30 November 2026
+
+- Team & Rota workspace rebuilt around a Monday–Sunday matrix: staff rows with avatar, role and
+  `n.n hrs/week` totals, plus a **Salon opening hours** summary row read from `opening_hours`.
+- Week range stepper (`DD/MM/YYYY - DD/MM/YYYY`) with previous, next and This week; Copy week and Apply
+  pattern remain available.
+- Clickable day cells open a popover headed with the staff name and `DAY, DD/MM/YYYY` offering **Edit day**,
+  **Add time off** and **New schedule**.
+- `POST /api/admin/rota/recurring` creates weekly shift patterns for 1–26 weeks; every occurrence is
+  validated before writing and clashes are skipped without leaving a partial series.
+- `shifts.source` column (`manual`, `recurring`, `copy`, `pattern`) with subtle highlighting for recurring
+  series and custom overrides.
+- **Team directory** sub-tab listing all staff with access pills (Owner/Manager/Reception/Basic access,
+  Can log in, No login, Provides services) and an **Add team member** action; cards open the profile editor.
+- Staff editor gains an **Access & permissions** block. Owner-only `PATCH /api/admin/staff/:id/access`
+  updates the role/active flag of an existing linked login with self-lockout and last-active-owner guards
+  and an audit entry.
+- Time-off requests opened from a rota cell pre-fill the staff member and date.
+
+### Changed - 30 November 2026
+
+- Rota cell edits, copy and pattern inserts now record `source`; editing a recurring occurrence marks it
+  `manual`.
+- `GET /api/admin/rota` also returns `weekEnd` for the range header.
+
+### Added - 28 November 2026
+
+- Service Menu rebuild in the admin console: sub-nav tabs (Services / Pricing Levels / Discounts),
+  horizontal category filter pills with counts, active/archived service filter, `Add new...` action,
+  and service cards grouped under reorderable category headers.
+- Service cards show channel pills (Online, Widget, Internal, Archived), a discount badge, nested
+  pricing rows (`Option | Duration | Regular | Sale`) with struck-through regular prices and an
+  explicit warning when a price is missing or zero.
+- Four-tab service editor: **Services and Pricing** (title, treatment type, discount, select-all and
+  per-staff team assignment, multi-tier pricing rows with level name, duration, price, sale price and
+  delete, plus cleanup time), **Description**, **Fine print** and **Distribution** (online booking,
+  widget, internal only). Footer actions are Cancel, Archive/Restore and Save.
+- `service_options` table for per-service pricing tiers. `services` gains `widget_bookable`,
+  `internal_only`, `fine_print` and `discount_offer_id`; `categories` gains `sort_order`. All changes
+  are additive `ensureColumn` migrations, so existing databases upgrade in place.
+- `POST /api/admin/categories/reorder` and ordered category reads; service create/update accepts
+  `options`, `staffIds` and distribution flags.
+- Public service payloads now exclude `internal_only` services.
+
+### Changed - 28 November 2026
+
+- `services.duration_min` and `services.price_pence` stay in sync with the first pricing tier, so the
+  booking engine, imports and public pages continue to use the original fields unchanged.
+- Category creation (service form, category modal and CSV import) assigns the next `sort_order`.
+- Service removal from the UI now archives (restorable) instead of deleting; the delete endpoint
+  remains available for permanent removal.
+
+### Added - 23 November 2026
+
+- `docs/AUDIT_REPORT.md` — audit against the master platform requirements: stack, architecture,
+  pages, design, database, booking flow, authentication, integrations, reusable assets, missing
+  features, risk register and phased roadmap. Includes reproduced evidence for the Treatwell booking
+  import failure, unreachable online-package UI, broadcast consent gap, route shadowing and
+  inconsistent revenue definitions.
+- `docs/README.md` — documentation index, reading order, concern map, status vocabulary, proposed
+  `docs/modules/` structure and maintenance rules.
+
+### Changed — 23 November 2026
+
+- Documentation only. No source code, stylesheet, template, database schema, seed data or runtime
+  configuration was modified. The Treatwell defect was reproduced against a temporary copy of the
+  database; the live database was not written to.
+
+### Notes — 23 November 2026
+
+- The audit is the approval baseline. Application development should not begin until the findings
+  and the recommended correctness phase are approved.
+
 ### Added — 22 November 2026
 
 - `docs/PROJECT_OVERVIEW.md` — stack, repository map, request flow, roles, configuration, security

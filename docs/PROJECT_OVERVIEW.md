@@ -227,6 +227,7 @@ Roles are stored on `users.role` and enforced server-side.
 | Export clients CSV | Yes | Yes | Yes | Yes (route has no role gate) |
 | Manage services | Yes | Yes | No | No |
 | Manage staff records | Yes | Yes | No | No |
+| Change a linked login's role/active flag | Yes | No | No | No |
 | Manage rota and shifts | Yes | Yes | No | No |
 | Approve time off | Yes | Yes | No | No |
 | Request time off | Yes | Yes | Yes | Yes (forced `pending`) |
@@ -248,7 +249,8 @@ Notes:
 - All `/api/admin/*` routes require authentication. Many `GET` routes have no additional role gate,
   so a staff account can read shared lists even when the navigation item is hidden.
 - The `staff` role can only change the status of an appointment assigned to their own `staff_id`.
-- `users` rows are seeded; there is no user-management screen or password-reset flow.
+- `users` rows are seeded; an owner can change a linked login's role or active flag, but there is no
+  account creation, invite, linking or password-reset flow.
 - The client and appointment CSV routes are currently shadowed by parameterised routes and return
   404; the sales CSV works. See §12.
 
@@ -335,7 +337,8 @@ Not implemented (see roadmap):
 - Booking lookup and self-service cancellation.
 - Admin diary, appointment statuses, notes, payments, package redemption.
 - Client book with tags, preferences, allergies, formula notes, history, consent, GDPR erase.
-- Team records, skills, weekly rota, copy week, pattern fill, time off, conflict warnings.
+- Team records, skills, Monday–Sunday rota matrix with opening hours and weekly totals, recurring
+  schedules, copy week, pattern fill, time off, conflict warnings and a team directory with access pills.
 - Treatment packages: plans, online reservation, in-salon sale, payments, sessions, free sessions,
   expiry, cancellation, staff sales attribution.
 - Birthday discount at booking and a daily WhatsApp birthday job.
@@ -382,8 +385,9 @@ These are verified in the current code and should be read before extending the s
    `substr(start_at, 1, 10)` / `date + 'T00:00Z'`, not salon-local day boundaries.
 8. **Sales report revenue bases differ.** Staff `serviceRevenue` sums appointment item prices;
    the daily series uses `paid_pence`.
-9. **No user administration.** Staff records and login accounts are separate; only seeded accounts
-   exist and there is no password change.
+9. **Limited user administration.** Staff records and login accounts are separate. An owner can change
+   the role or active flag of an existing linked login, but accounts cannot be created, invited,
+   deleted, have their password reset, or use MFA.
 10. **No automated tests, linter, or CI configuration** is present in the repository.
 
 The roadmap proposes fixes and extensions in priority order.

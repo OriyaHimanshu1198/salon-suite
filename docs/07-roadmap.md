@@ -6,7 +6,7 @@
 - [x] Auth, roles, sessions, rate limits
 - [x] Availability engine + conflict detection
 - [x] Public site: services, staff, offers, booking wizard, lookup, cancel, waitlist
-- [x] Admin: dashboard, calendar, clients, services, staff, rota, time off, offers, site content, messages, reports, settings
+- [x] Admin: dashboard, calendar, clients, services, staff, rota matrix, team directory, time off, offers, site content, messages, reports, settings
 - [x] WhatsApp outbox with templates, retries, `wa.me` and Cloud API adapter
 - [x] Audit log, CSV export, backup script
 

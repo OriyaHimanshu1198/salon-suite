@@ -62,6 +62,8 @@ Day view:
 
 - `GET /api/public/availability?serviceIds=…&staffId=…&date=YYYY-MM-DD`
 - The response contains `date`, `durationMin`, `pricePence`, and `slots`.
+- When `slots` is empty the response also carries `reason` and `message` so the UI can explain why
+  (`past`, `too_far`, `closed`, `no_staff`, `not_qualified`, `no_shift`, `fully_booked`).
 - Each slot has `start` (UTC ISO), `end`, `staffId`, `staffName`.
 - Slots are de-duplicated by start time; the first qualified staff member wins that time.
 - Selecting a slot is required to continue.
@@ -96,6 +98,11 @@ Implemented in `server/scheduling.js`:
 
 Opening hours are checked first: a closed weekday returns no slots. A staff member with no shift
 also contributes nothing, even if the salon is open.
+
+When no slots are produced, `availability()` returns a `reason` and a human-readable `message`:
+`past`, `too_far`, `closed`, `no_staff` (nobody provides the service), `not_qualified` (the chosen
+stylist does not provide it), `no_shift` (nobody is rostered) or `fully_booked` (no gap fits the
+duration inside the notice/horizon window).
 
 ### 2.6 Step 4 — Details
 
@@ -316,20 +323,42 @@ Dashboard actions:
 
 ### 5.2 Calendar
 
-- Uses the same dashboard payload.
-- One column per active staff member.
-- Shows the shift window or "Off".
+- Day/Week toggle in the toolbar. The chosen view is held in client state while the console is open.
+- Day view uses the dashboard payload and shows one column per active staff member.
+- It shows the shift window or "Off".
 - Appointment cards are colour-accented by staff colour.
 - Clicking a card opens the appointment modal.
+- Clicking empty time in a staff column opens **Add to Calendar** preset to that date, staff member and
+  time.
+- **+ Add → Walk-in** opens the drawer on today with **Booking type** set to Walk-in and an
+  **Arrival time** field pre-filled with the current salon time (for example `16:01`). The exact
+  minute is saved, so a walk-in is not forced onto the 15-minute slot grid. **Use next free slot**
+  fills the first free start if the exact time does not fit.
+- The desk reads `/api/admin/availability`, which ignores the online 2-hour notice, so the free hours
+  still left today can be booked. Starts that have already passed (beyond a 5-minute grace) and
+  occupied starts are still refused. Repeat is disabled for walk-ins and the saved source is
+  `walkin`.
+- Online booking continues to use `/api/public/availability` and keeps the 2-hour notice.
 - Previous / Today / Next navigation.
+- Week view fetches `/api/admin/appointments` for a buffered range around the week and groups rows by
+  the salon-local `date` returned by the API, so UTC boundaries cannot move a booking into the wrong
+  column.
+- Week view loads `/api/admin/rota?week=` to show which team members are on duty under each day.
+- Week navigation: previous week, this week, next week. The date picker jumps to the week containing
+  the selected date.
+- Each week column has a "+" button that opens the new-booking modal preset to that date.
+- Below 1180px the week grid scrolls horizontally; the day columns keep their minimum width.
 
 ### 5.3 New booking modal
 
 1. Optional client search (debounced 250 ms) against `/api/admin/customers?q=…&limit=6`.
 2. Selecting a result fills name/phone and records `customerId`.
-3. Choose one or more services, a stylist (or any), a date, then a time.
+3. Search services by name or category, add one or more from the results, then choose a stylist (or
+   any), a date, then a time. Selected services appear as removable chips, and the stylist list is
+   limited to members qualified for every selected service.
 4. Time options come from the public availability endpoint, so desk and online availability cannot
-   disagree.
+   disagree. The field shows how many times are available, or why none are (closed, no shift, no
+   qualified stylist, fully booked, inside the notice period or outside the horizon).
 5. Submit posts to `/api/admin/appointments` with source `admin` and status `confirmed`.
 6. The server merges the existing customer when `customerId` is supplied.
 
@@ -621,7 +650,7 @@ TikTok, Google and YouTube; Instagram and WhatsApp always use handle/number cons
 
 ### 10.1 List and segments
 
-`GET /api/admin/customers?q=&segment=&limit=`:
+`GET /api/admin/customers?q=&segment=&page=&limit=&sort=`:
 
 | Segment | Predicate |
 |---|---|
@@ -634,7 +663,12 @@ TikTok, Google and YouTube; Instagram and WhatsApp always use handle/number cons
 | `marketing` | `marketing_opt_in = 1` |
 | `consent` | `whatsapp_opt_in = 0` |
 
-Search matches first name, last name, phone or email. Default limit 200, maximum 500.
+Search matches first name, last name, phone or email. Terms of three or more characters use the
+FTS5 trigram index; shorter terms fall back to `LIKE`. The list is paged server-side: `limit`
+defaults to 50 (maximum 200), `page` starts at 1, and `sort` accepts `name`, `last_name`, `recent`,
+`last_visit`, `spend` or `visits`. The response includes a `pagination` object with `total`,
+`totalPages`, `from`, `to`, `hasPrev` and `hasNext`. The Clients view resets to page 1 when the
+search, segment, sort or page size changes.
 
 ### 10.2 Create and update
 
@@ -669,11 +703,91 @@ Audit `customer.erase` with detail "GDPR erasure".
 
 ### 10.5 CSV export
 
-The console links to `/api/admin/customers/export.csv`. The intended columns are first/last name,
-phone, email, tags, visits, spend, last visit, WhatsApp opt-in, marketing opt-in.
+`GET /api/admin/customers/export.csv` is available to owner, manager and reception. Columns are
+first/last name, phone, email, tags, visits, spend, last visit, WhatsApp opt-in, marketing opt-in.
 
-**Current issue:** the parameterised `GET /customers/:id` route is registered first, so the export
-URL is matched as an ID and returns 404. See `FUTURE_ROADMAP.md`.
+The route is registered before `GET /customers/:id`, so the literal `export.csv` path is matched
+correctly. The appointment export follows the same rule for `/appointments/:id`.
+
+### 10.6 CSV import
+
+The Clients view has an "Import CSV" button that opens a modal with a file picker and a downloadable
+template. `POST /api/admin/customers/import` accepts `{ csvText }` and is gated to owner, manager and
+reception.
+
+Rules:
+
+- The first row must contain headers. `phone` is required. Header aliases are accepted, for example
+  `mobile` / `telephone`, `name` / `full_name`, `surname`, `email_address`, `dob` / `birthday`,
+  `address_line_1`.
+- The parser handles quoted fields, escaped quotes, CRLF line endings and newlines inside quotes.
+- Phone numbers are normalised before comparison. `+44`, `44` and a leading `0` are treated as the
+  same number for duplicate detection.
+- An existing phone number is skipped, never overwritten. Uncertain matches are not merged. Repeated
+  phones inside the same file are skipped after the first row.
+- Imported clients are created with `whatsapp_opt_in = 0`, `marketing_opt_in = 0` and `consent_at`
+  null. Consent is never inferred from an import.
+- An invalid phone rejects the row. An invalid email or date of birth is dropped with a warning
+  rather than failing the import. Names and other text are stored as supplied.
+- At most 2000 data rows per import.
+- The response reports total, created, skipped, error and warning counts, plus the first 50 errors,
+  warnings and duplicate rows with their source row numbers.
+- One `customer.import` audit entry records the counts against the signed-in user.
+- The client list refreshes after a successful import.
+
+---
+
+## 10A. Service menu and pricing
+
+### 10A.1 Reading the menu
+
+- `Services` groups active services under reorderable category headers. The pill bar filters by
+  category (`All services` plus each category with a live count) and the dropdown switches between
+  active, all and archived services.
+- Each card lists its status pills (Online, Widget, Internal, Archived), any linked discount
+  (`%20 DISCOUNT`, `£10 OFF`, `FREEBIE`) and one row per pricing tier:
+  `Option | Duration | Regular | Sale`. A struck-through regular price appears when a sale price is
+  active, and a `Price needed` badge plus inline warning marks zero or missing prices.
+- `Pricing Levels` is a flat table of every tier across the menu, with an Edit shortcut per row.
+- `Discounts` lists the offers created under Website → Offers, their value, code, run dates, linked
+  service count and live state. Discounts are linked to a service on the first modal tab.
+
+### 10A.2 Reordering categories
+
+Up/down buttons on a category header swap adjacent positions and call
+`POST /api/admin/categories/reorder` with the full ordered id list. Virtual categories (service rows
+whose `category` has no `categories` record) are read-only until the category is created.
+
+### 10A.3 Editing a service
+
+The modal has four tabs; switching tabs does not discard edits.
+
+1. **Services and Pricing** - service title, treatment type (existing category or `+ Create new
+   category…`), discount, team assignment (Select all plus per-staff checkboxes) and pricing rows.
+   Each row has a level name, duration, price, optional sale price and a delete button; `+ Add pricing
+   option` appends a row. The **first row** becomes the bookable duration and price. Cleanup time
+   (buffer) is set at the bottom of the tab.
+2. **Description** - customer-facing copy used by the website and booking flow.
+3. **Fine print** - preparation, aftercare and cancellation notes.
+4. **Distribution** - online booking, booking widget and internal only. Turning on Internal only
+   clears the two public channels.
+
+Saving validates the title, category, and every pricing row (name, duration 5-480 minutes, price).
+New services are created with `POST /api/admin/services`; edits use `PATCH`. The server writes
+pricing tiers transactionally and re-syncs `services.duration_min` / `services.price_pence` from the
+first tier.
+
+### 10A.4 Archive and restore
+
+`Archive` sets `active = 0` after confirmation, so the service leaves the active menu but stays in
+history and on past appointments. Opening an archived card shows `Restore`, which sets `active = 1`.
+Permanent deletion is still available through `DELETE /api/admin/services/:id`.
+
+### 10A.5 Importing services
+
+`Import services` accepts the existing CSV template and auto-registers unknown categories at the end
+of the header order. Imported services receive a synthetic `Standard` pricing tier until an editor
+adds real tiers.
 
 ---
 
@@ -694,6 +808,20 @@ Fields: name, title, bio, phone, email, colour, employment type (`full_time`, `p
 
 - Week starts Monday.
 - Returns seven dates, active staff with shifts and time off, conflict warnings, and opening hours.
+
+The admin screen renders this as a Monday–Sunday matrix:
+
+- A **Salon opening hours** summary row is read from `opening_hours` (weekday `0` = Sunday); closed days
+  show "Closed".
+- Each staff row shows the avatar, role, a `n.n hrs/week` total and one cell per day.
+- A cell shows every shift (`09:00 - 18:00` plus break), an approved/pending leave label, or
+  "Off"/"Salon closed".
+- Shifts from a recurring series (`source = recurring`) use a dashed accent; in a mixed week the
+  generated shifts are labelled "Recurring" and overrides are labelled "Custom". When the whole week is
+  generated only the accent is drawn, to avoid repeating the label on every row.
+- Clicking a cell opens a popover headed with the staff name and `DAY, DD/MM/YYYY` offering **Edit day**,
+  **Add time off** and **New schedule**.
+- The week range stepper shows `DD/MM/YYYY - DD/MM/YYYY` with previous, next and This week controls.
 
 Shift create/update:
 
@@ -729,6 +857,7 @@ Apply pattern:
 - Response lists shifts that clash with the leave.
 - Owner/manager can set `pending`, `approved`, or `declined`.
 - Only approved leave removes availability.
+- Opening the request from a rota cell pre-fills the staff member and the clicked date.
 
 ### 11.4 Conflict detection
 
@@ -747,6 +876,39 @@ Warnings are advisory; only overlapping shift creation is blocked.
 
 Availability uses shifts and approved time off. It does **not** currently carve out `break_min`, so
 a client can be booked across a stylist's break.
+
+### 11.6 Recurring schedules
+
+`POST /api/admin/rota/recurring` creates a weekly pattern:
+
+- Input: `staffId`, `startDate`, `start`, `end`, `breakMin`, `weekdays` (0 = Sunday … 6 = Saturday),
+  `weeks` (1–26, default 4) and optional `notes`.
+- Occurrences are anchored to the Monday of `startDate`, so a pattern created from a Wednesday cell still
+  covers whole weeks.
+- Every occurrence is checked with `shiftOverlap` before writing. Clashing dates are skipped; if every
+  occurrence clashes the request fails with 409 `no_availability` and nothing is written.
+- Successful shifts use `source = recurring`, which the matrix renders with a dashed accent.
+- Editing one occurrence through **Edit day** rewrites it as `source = manual`, so it stands out as a
+  custom override.
+
+### 11.7 Team directory and access
+
+The second rota tab lists every staff member, not only active ones:
+
+- Each card shows the avatar, name, job title/employment type, access pills and services/commission.
+- Access pills come from the linked `users` row: Owner/Manager/Reception/Basic access, "Can log in" or
+  "Login off", plus "No login" when no account is linked. "Provides services" appears when the member
+  has `staff_skills`.
+- Clicking a card opens the existing staff modal with an **Access & permissions** block for the linked
+  login.
+
+`PATCH /api/admin/staff/:id/access` is owner-only:
+
+- Accepts `role` (`owner`, `manager`, `reception`, `staff`) and/or `active`.
+- Rejects changing your own access (`self_lockout`) and demoting or disabling the last active owner
+  (`last_owner`).
+- Never creates accounts or changes passwords; it only edits an existing linked user.
+- Writes audit `staff.access`.
 
 ---
 

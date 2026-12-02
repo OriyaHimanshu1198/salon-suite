@@ -54,11 +54,19 @@ function dayWindows(staffId, date) {
 function bookedBlocks(staffId, date) {
   const zone = tz();
   const { start, end } = dayRange(date, zone);
-  return q(
+  const appointments = q(
     `SELECT start_at, end_at FROM appointments
      WHERE staff_id = ? AND status != 'cancelled' AND start_at < ? AND end_at > ?`,
     staffId, end, start,
   ).map((r) => ({ start: new Date(r.start_at).getTime(), end: new Date(r.end_at).getTime() }));
+  const blocks = q(
+    'SELECT block_date, start_time, end_time FROM calendar_blocks WHERE staff_id = ? AND block_date = ?',
+    staffId, date,
+  ).map((r) => ({
+    start: zonedToUtc(r.block_date, r.start_time, zone).getTime(),
+    end: zonedToUtc(r.block_date, r.end_time, zone).getTime(),
+  }));
+  return [...appointments, ...blocks];
 }
 
 function subtract(windows, blocks) {
@@ -75,30 +83,57 @@ function subtract(windows, blocks) {
   return out;
 }
 
-/** All bookable start times for a date, one per start time (first qualified staff). */
-export function availability({ serviceIds, staffId = 'any', date }) {
+/**
+ * All bookable start times for a date, one per start time (first qualified staff).
+ * `ignoreNotice` is for the desk: a walk-in can start in the free time left today,
+ * while online bookings still respect `booking.min_notice_minutes`.
+ */
+export function availability({ serviceIds, staffId = 'any', date, ignoreNotice = false }) {
   const zone = tz();
   const bundle = serviceBundle(serviceIds);
   const block = (bundle.durationMin + bundle.bufferMin) * 60_000;
   const step = Number(getSetting('booking.slot_step_minutes') || 15) * 60_000;
   const noticeMs = Number(getSetting('booking.min_notice_minutes') || 120) * 60_000;
   const horizonMs = Number(getSetting('booking.horizon_days') || 60) * 86_400_000;
+  const now = Date.now();
+  const graceMs = 5 * 60_000;
+  const earliest = ignoreNotice ? now - graceMs : now + noticeMs;
+  const empty = (reason, message) => ({
+    date, durationMin: bundle.durationMin, pricePence: bundle.pricePence, slots: [], reason, message,
+  });
+
+  const today = todayIn(zone);
+  if (date < today) return empty('past', 'That date is in the past. Choose today or a future date.');
+  if (date > addDays(today, Math.floor(horizonMs / 86_400_000))) {
+    return empty('too_far', 'That date is outside the booking window.');
+  }
 
   const hours = q1('SELECT * FROM opening_hours WHERE weekday = ?', utcToZoned(zonedToUtc(date, '12:00', zone), zone).weekday);
-  if (!hours || hours.closed) return { date, slots: [] };
+  if (!hours || hours.closed) return empty('closed', 'The salon is closed on that day.');
 
-  const now = Date.now();
   const staff = qualifiedStaff(serviceIds, staffId);
+  if (!staff.length) {
+    if (staffId !== 'any') {
+      const selected = q1('SELECT name, active FROM staff WHERE id = ?', staffId);
+      if (!selected) return empty('no_staff', 'That team member no longer exists.');
+      if (!selected.active) return empty('no_staff', `${selected.name} is not active.`);
+      return empty('not_qualified', `${selected.name} does not provide the selected service.`);
+    }
+    return empty('no_staff', 'No active team member provides the selected service.');
+  }
+
   const byStart = new Map();
+  let rostered = false;
 
   for (const member of staff) {
     const windows = dayWindows(member.id, date);
     if (!windows.length) continue;
+    rostered = true;
     const free = subtract(windows, bookedBlocks(member.id, date));
     for (const w of free) {
       let t = Math.ceil(w.start / step) * step;
       for (; t + block <= w.end; t += step) {
-        if (t < now + noticeMs) continue;
+        if (t < earliest) continue;
         if (t > now + horizonMs) continue;
         if (!byStart.has(t)) {
           byStart.set(t, {
@@ -113,6 +148,17 @@ export function availability({ serviceIds, staffId = 'any', date }) {
   }
 
   const slots = [...byStart.values()].sort((a, b) => new Date(a.start) - new Date(b.start));
+  if (!slots.length) {
+    if (!rostered) {
+      const selected = staffId !== 'any' ? q1('SELECT name FROM staff WHERE id = ?', staffId) : null;
+      return empty('no_shift', selected
+        ? `${selected.name} is not rostered on that day.`
+        : 'No one is rostered for these services on that day.');
+    }
+    return empty('fully_booked', ignoreNotice && date === today
+      ? `No free ${bundle.durationMin}-minute gap left today. Try another date or stylist.`
+      : `No free ${bundle.durationMin}-minute gap that day. Try another date or stylist.`);
+  }
   return { date, durationMin: bundle.durationMin, pricePence: bundle.pricePence, slots };
 }
 
@@ -131,8 +177,11 @@ export function monthAvailability({ serviceIds, staffId = 'any', month }) {
   return { month, first, days };
 }
 
-/** Throws 409/422 unless the exact slot is bookable for that staff member. */
-export function assertBookable({ serviceIds, staffId, startIso }) {
+/**
+ * Throws 409/422 unless the exact slot is bookable for that staff member.
+ * `allowNow` lets the desk start a walk-in in the remaining free time today.
+ */
+export function assertBookable({ serviceIds, staffId, startIso, allowNow = false }) {
   const zone = tz();
   const start = new Date(startIso);
   if (Number.isNaN(start.getTime())) {
@@ -150,8 +199,12 @@ export function assertBookable({ serviceIds, staffId, startIso }) {
   const now = Date.now();
   const noticeMs = Number(getSetting('booking.min_notice_minutes') || 120) * 60_000;
   const horizonMs = Number(getSetting('booking.horizon_days') || 60) * 86_400_000;
-  if (start.getTime() < now + noticeMs) {
-    throw new HttpError(409, 'too_soon', 'That time is too soon to book online. Please call the salon.');
+  const graceMs = 5 * 60_000;
+  const earliest = allowNow ? now - graceMs : now + noticeMs;
+  if (start.getTime() < earliest) {
+    throw new HttpError(409, 'too_soon', allowNow
+      ? 'That time has already passed. Choose a later free slot.'
+      : 'That time is too soon to book online. Please call the salon.');
   }
   if (start.getTime() > now + horizonMs) {
     throw new HttpError(409, 'too_far', 'That date is beyond our booking window.');
@@ -170,8 +223,10 @@ export function assertBookable({ serviceIds, staffId, startIso }) {
     }
   }
 
-  const { slots } = availability({ serviceIds, staffId, date });
-  throw new HttpError(409, 'slot_taken', 'That time was just taken. Please pick another.', {
+  const { slots } = availability({ serviceIds, staffId, date, ignoreNotice: allowNow });
+  throw new HttpError(409, 'slot_taken', allowNow
+    ? 'That time does not fit the free time left. Try another start or the next free slot.'
+    : 'That time was just taken. Please pick another.', {
     alternatives: slots.slice(0, 6).map((s) => s.start),
   });
 }
@@ -186,6 +241,20 @@ export function assertNoOverlap({ staffId, startAt, endAt, ignoreAppointmentId =
   );
   if (rows.length) {
     throw new HttpError(409, 'slot_taken', 'That slot overlaps another booking.');
+  }
+  const zone = tz();
+  const startLocal = utcToZoned(startAt, zone);
+  const blocks = q(
+    'SELECT start_time, end_time FROM calendar_blocks WHERE staff_id = ? AND block_date = ?',
+    staffId, startLocal.date,
+  );
+  const clash = blocks.some((b) => {
+    const blockStart = zonedToUtc(startLocal.date, b.start_time, zone).toISOString();
+    const blockEnd = zonedToUtc(startLocal.date, b.end_time, zone).toISOString();
+    return blockStart < endAt && blockEnd > startAt;
+  });
+  if (clash) {
+    throw new HttpError(409, 'slot_blocked', 'That time is blocked for this staff member.');
   }
 }
 

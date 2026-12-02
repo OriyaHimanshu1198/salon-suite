@@ -1,6 +1,8 @@
 import { Router } from 'express';
-import { q, q1, run, tx, audit, getSetting, setSetting, allSettings, SETTING_DEFAULTS } from '../db.js';
-import { requireAuth, requireRole } from '../auth.js';
+import {
+  q, q1, run, tx, audit, getSetting, setSetting, allSettings, SETTING_DEFAULTS, customerFtsReady,
+} from '../db.js';
+import { requireAuth, requireRole, ROLES } from '../auth.js';
 import { availability, rotaConflicts, shiftOverlap, nextAvailableDate } from '../scheduling.js';
 import {
   createBooking, getAppointment, listAppointments, setStatus, reschedule,
@@ -12,7 +14,7 @@ import {
 } from '../whatsapp.js';
 import {
   requireFields, HttpError, ValidationError, normalisePhone, todayIn, addDays,
-  startOfWeek, zonedDate, utcToZoned, csv, nowIso, money, pick, id,
+  startOfWeek, zonedDate, zonedToUtc, utcToZoned, dayRange, csv, nowIso, money, pick, id,
 } from '../util.js';
 import { publicSite } from './public.js';
 import {
@@ -20,6 +22,8 @@ import {
   cancelPurchase, redeemSession, customerPackages, salesReport, upcomingBirthdays,
   birthdaysInMonth, runBirthdayJob,
 } from '../packages.js';
+import { importClients } from '../client-import.js';
+import { importServices, getServiceCsvTemplate, getServiceExcelXmlTemplate } from '../service-import.js';
 import { generateQRCode } from '../packages.js';
 import {
   importCustomers, importBookings, listImports, getImport, listMappings,
@@ -49,13 +53,18 @@ adminRouter.get('/search', (req, res) => {
   const term = String(req.query.q || '').trim();
   if (term.length < 2) return res.json({ customers: [], appointments: [] });
   const like = `%${term}%`;
+  const search = customerSearch(term);
+  const customerWhere = search ? search.sql : '1=0';
+  const customerParams = search ? search.params : [];
+  const apptWhere = search ? `(a.reference LIKE ? OR ${search.sql})` : 'a.reference LIKE ?';
+  const apptParams = search ? [like, ...search.params] : [like];
   res.json({
-    customers: q(`SELECT id, first_name, last_name, phone, tags FROM customers
-                  WHERE first_name LIKE ? OR last_name LIKE ? OR phone LIKE ? LIMIT 8`, like, like, like),
+    customers: q(`SELECT c.id, c.first_name, c.last_name, c.phone, c.tags FROM customers c
+                  WHERE ${customerWhere} LIMIT 8`, ...customerParams),
     appointments: q(`SELECT a.id, a.reference, a.start_at, a.status, c.first_name, c.last_name
                      FROM appointments a JOIN customers c ON c.id = a.customer_id
-                     WHERE a.reference LIKE ? OR c.first_name LIKE ? OR c.phone LIKE ?
-                     ORDER BY a.start_at DESC LIMIT 8`, like, like, like),
+                     WHERE ${apptWhere}
+                     ORDER BY a.start_at DESC LIMIT 8`, ...apptParams),
   });
 });
 
@@ -63,10 +72,181 @@ adminRouter.get('/search', (req, res) => {
 
 adminRouter.get('/appointments', (req, res) => {
   const { from, to, staffId, status, q: search } = req.query;
+  const limit = Math.min(Math.max(Number(req.query.limit) || 300, 1), 2000);
   res.json(listAppointments({
     from: from || undefined, to: to || undefined, staffId: staffId || undefined,
-    status: status || undefined, q: search || undefined,
+    status: status || undefined, q: search || undefined, limit,
   }));
+});
+
+/* Desk availability: walk-ins may use the free time still left today. */
+adminRouter.get('/availability', (req, res, next) => {
+  const serviceIds = String(req.query.serviceIds || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const staffId = req.query.staffId || 'any';
+  const date = String(req.query.date || todayIn(tz()));
+  if (!serviceIds.length) return next(new HttpError(422, 'validation_failed', 'serviceIds is required'));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return next(new HttpError(422, 'validation_failed', 'date must be YYYY-MM-DD'));
+  res.json(availability({ serviceIds, staffId, date, ignoreNotice: true }));
+});
+
+adminRouter.get('/calendar', (req, res) => {
+  const from = String(req.query.from || todayIn(tz()));
+  const to = String(req.query.to || from);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) {
+    throw new ValidationError({ from: 'invalid date range' });
+  }
+  const startIso = dayRange(from, tz()).start;
+  const endIso = new Date(Date.parse(dayRange(to, tz()).end) - 1).toISOString();
+  const appointments = listAppointments({ from: startIso, to: endIso, limit: 2000 })
+    .filter((a) => a.status !== 'cancelled');
+  const waitlist = q(
+    `SELECT w.*, c.first_name, c.last_name, c.phone, c.email,
+            s.name AS service_name, st.name AS staff_name
+     FROM waitlist w
+     JOIN customers c ON c.id = w.customer_id
+     LEFT JOIN services s ON s.id = w.service_id
+     LEFT JOIN staff st ON st.id = w.staff_id
+     WHERE w.status = 'waiting' AND w.from_date <= ? AND w.to_date >= ?
+     ORDER BY w.created_at ASC`, to, from,
+  );
+  res.json({
+    from,
+    to,
+    staff: q('SELECT * FROM staff WHERE active = 1 ORDER BY sort_order'),
+    appointments,
+    shifts: q('SELECT * FROM shifts WHERE work_date BETWEEN ? AND ? ORDER BY start_time', from, to),
+    timeOff: q(
+      `SELECT * FROM time_off WHERE status != 'declined' AND end_date >= ? AND start_date <= ?
+       ORDER BY start_date`, from, to,
+    ),
+    hours: q('SELECT * FROM opening_hours ORDER BY weekday'),
+    waitlist,
+    blocks: q(
+      `SELECT b.*, s.name AS staff_name, s.colour AS staff_colour
+       FROM calendar_blocks b JOIN staff s ON s.id = b.staff_id
+       WHERE b.block_date BETWEEN ? AND ? ORDER BY b.block_date, b.start_time`,
+      from, to,
+    ),
+  });
+});
+
+adminRouter.get('/blocks', (req, res) => {
+  const from = String(req.query.from || todayIn(tz()));
+  const to = String(req.query.to || from);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) {
+    throw new ValidationError({ from: 'invalid date range' });
+  }
+  res.json({
+    blocks: q(
+      `SELECT b.*, s.name AS staff_name, s.colour AS staff_colour
+       FROM calendar_blocks b JOIN staff s ON s.id = b.staff_id
+       WHERE b.block_date BETWEEN ? AND ? ORDER BY b.block_date, b.start_time`, from, to,
+    ),
+  });
+});
+
+adminRouter.post('/blocks', canDesk, (req, res) => {
+  const body = req.body || {};
+  const staffId = String(body.staffId || '');
+  const member = q1('SELECT id, name FROM staff WHERE id = ? AND active = 1', staffId);
+  if (!member) throw new ValidationError({ staffId: 'Choose an active staff member' });
+
+  const entries = (Array.isArray(body.entries) ? body.entries : [body]).slice(0, 40);
+  if (!entries.length) throw new ValidationError({ entries: 'Add at least one block' });
+
+  const repeat = body.repeat && typeof body.repeat === 'object' ? body.repeat : null;
+  const count = repeat ? Math.min(12, Math.max(1, Math.floor(Number(repeat.count) || 1))) : 1;
+  const stepDays = repeat?.frequency === 'fortnightly' ? 14 : 7;
+  const reason = String(body.reason || '').slice(0, 200);
+
+  const created = [];
+  const skipped = [];
+  for (const entry of entries) {
+    const date = String(entry.date || '');
+    const start = String(entry.start || '');
+    const end = String(entry.end || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new ValidationError({ date: 'Choose a date' });
+    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) {
+      throw new ValidationError({ start: 'Choose a start and end time' });
+    }
+    if (end <= start) throw new ValidationError({ end: 'End time must be after the start time' });
+
+    for (let i = 0; i < count; i += 1) {
+      const day = addDays(date, stepDays * i);
+      const startIso = zonedToUtc(day, start, tz()).toISOString();
+      const endIso = zonedToUtc(day, end, tz()).toISOString();
+      const appointment = q1(
+        `SELECT id FROM appointments
+         WHERE staff_id = ? AND status != 'cancelled' AND start_at < ? AND end_at > ?`,
+        staffId, endIso, startIso,
+      );
+      if (appointment) {
+        skipped.push({ date: day, start, end, reason: 'overlaps an appointment' });
+        continue;
+      }
+      const clash = q1(
+        `SELECT id FROM calendar_blocks
+         WHERE staff_id = ? AND block_date = ? AND start_time < ? AND end_time > ?`,
+        staffId, day, end, start,
+      );
+      if (clash) {
+        skipped.push({ date: day, start, end, reason: 'overlaps another block' });
+        continue;
+      }
+      const blockId = id('blk');
+      run(
+        `INSERT INTO calendar_blocks (id, staff_id, block_date, start_time, end_time, reason, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?)`,
+        blockId, staffId, day, start, end, reason, req.user?.id || null, nowIso(),
+      );
+      created.push({ id: blockId, date: day, start, end, staffId, staffName: member.name });
+    }
+  }
+
+  if (!created.length) {
+    throw new HttpError(409, 'block_conflict', skipped[0] ? `Could not block that time: it ${skipped[0].reason}.` : 'Could not create the block.');
+  }
+
+  audit({
+    actor: req.user,
+    action: 'calendar.block',
+    entity: 'calendar_block',
+    entityId: created[0].id,
+    detail: `${member.name}: ${created.length} block${created.length === 1 ? '' : 's'}${reason ? ` (${reason})` : ''}`,
+    ip: req.ip,
+  });
+  res.status(201).json({ created, skipped });
+});
+
+adminRouter.delete('/blocks/:id', canDesk, (req, res) => {
+  const block = q1('SELECT * FROM calendar_blocks WHERE id = ?', req.params.id);
+  if (!block) throw new HttpError(404, 'not_found', 'Block not found');
+  run('DELETE FROM calendar_blocks WHERE id = ?', block.id);
+  audit({
+    actor: req.user, action: 'calendar.block.delete', entity: 'calendar_block',
+    entityId: block.id, detail: `${block.block_date} ${block.start_time}-${block.end_time}`, ip: req.ip,
+  });
+  res.json({ ok: true });
+});
+
+adminRouter.get('/appointments/export.csv', canManage, (req, res) => {
+  const rows = listAppointments({ from: req.query.from, to: req.query.to, limit: 2000 });
+  const body = csv(rows, [
+    { label: 'Reference', get: (r) => r.reference },
+    { label: 'Date', get: (r) => r.date },
+    { label: 'Start', get: (r) => r.time },
+    { label: 'End', get: (r) => r.endTime },
+    { label: 'Client', get: (r) => `${r.first_name} ${r.last_name}` },
+    { label: 'Phone', get: (r) => r.phone },
+    { label: 'Staff', get: (r) => r.staff_name },
+    { label: 'Services', get: (r) => r.items.map((i) => i.name_snapshot).join(' + ') },
+    { label: 'Status', get: (r) => r.status },
+    { label: 'Total', get: (r) => (r.total_pence / 100).toFixed(2) },
+    { label: 'Paid', get: (r) => (r.paid_pence / 100).toFixed(2) },
+  ]);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="appointments.csv"');
+  res.send(body);
 });
 
 adminRouter.get('/appointments/:id', (req, res, next) => {
@@ -104,6 +284,7 @@ adminRouter.post('/appointments', canDesk, (req, res) => {
     depositMethod: body.depositMethod || '',
     actor: req.user,
     ip: req.ip,
+    allowNow: true,
   });
   res.status(201).json(result);
 });
@@ -118,7 +299,7 @@ adminRouter.patch('/appointments/:id', canDesk, (req, res) => {
       start: body.start || a.start_at,
       staffId: body.staffId || a.staff_id,
       serviceIds: body.serviceIds || null,
-      actor: req.user, ip: req.ip,
+      actor: req.user, ip: req.ip, allowNow: true,
     }) });
     return;
   }
@@ -150,6 +331,17 @@ adminRouter.post('/appointments/:id/payment', canDesk, (req, res) => {
   res.json({ appointment: recordPayment(req.params.id, { amountPence, method, actor: req.user, ip: req.ip }) });
 });
 
+adminRouter.delete('/appointments/:id', canManage, (req, res) => {
+  const existing = q1('SELECT * FROM appointments WHERE id = ?', req.params.id);
+  if (!existing) throw new HttpError(404, 'not_found', 'Appointment not found');
+  tx(() => {
+    run('DELETE FROM appointment_items WHERE appointment_id = ?', req.params.id);
+    run('DELETE FROM appointments WHERE id = ?', req.params.id);
+  });
+  audit({ actor: req.user, action: 'appointment.delete', entity: 'appointment', entityId: req.params.id, detail: existing.reference, ip: req.ip });
+  res.json({ ok: true, message: 'Appointment deleted' });
+});
+
 /* ══ clients ═════════════════════════════════════════════════════════════ */
 
 const SEGMENT_WHERE = {
@@ -163,28 +355,111 @@ const SEGMENT_WHERE = {
   consent: 'whatsapp_opt_in = 0',
 };
 
+const CUSTOMER_SORTS = {
+  name: 'c.first_name COLLATE NOCASE, c.last_name COLLATE NOCASE, c.id',
+  last_name: 'c.last_name COLLATE NOCASE, c.first_name COLLATE NOCASE, c.id',
+  recent: 'c.created_at DESC, c.id',
+  last_visit: 'c.last_visit_at DESC, c.id',
+  spend: 'c.total_spend_pence DESC, c.id',
+  visits: 'c.visit_count DESC, c.id',
+};
+
+/**
+ * Build a customer search condition. FTS5 trigram handles substring search
+ * once the term has at least three characters; shorter terms use LIKE.
+ */
+function customerSearch(term) {
+  const value = String(term || '').trim();
+  if (!value) return null;
+  const parts = value.split(/\s+/).filter(Boolean);
+  if (parts.length && parts.every((part) => part.length >= 3) && customerFtsReady()) {
+    const match = parts.map((part) => `"${part.replace(/"/g, '""')}"`).join(' AND ');
+    return {
+      sql: 'c.id IN (SELECT id FROM customer_search WHERE customer_search MATCH ?)',
+      params: [match],
+    };
+  }
+  const like = `%${value}%`;
+  return {
+    sql: '(c.first_name LIKE ? OR c.last_name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?)',
+    params: [like, like, like, like],
+  };
+}
+
 adminRouter.get('/customers', (req, res) => {
   const term = String(req.query.q || '').trim();
   const segment = String(req.query.segment || 'all');
-  const limit = Math.min(Number(req.query.limit) || 200, 500);
+  const sort = CUSTOMER_SORTS[req.query.sort] ? String(req.query.sort) : 'name';
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
+
   const where = [];
   const params = [];
   const clause = SEGMENT_WHERE[segment] || SEGMENT_WHERE.all;
   if (segment === 'new') params.push(addDays(todayIn(tz()), -30));
   if (segment === 'lapsed') params.push(addDays(todayIn(tz()), -90));
-  where.push(clause.replace('?', '?'));
-  if (term) {
-    where.push('(c.first_name LIKE ? OR c.last_name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?)');
-    const like = `%${term}%`;
-    params.push(like, like, like, like);
+  where.push(clause);
+  const search = customerSearch(term);
+  if (search) {
+    where.push(search.sql);
+    params.push(...search.params);
   }
+  const whereSql = where.join(' AND ');
+
+  const total = q1(`SELECT COUNT(*) AS n FROM customers c WHERE ${whereSql}`, ...params)?.n || 0;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const currentPage = Math.min(page, totalPages);
+  const offset = (currentPage - 1) * limit;
   const rows = q(
     `SELECT c.*, s.name AS preferred_staff_name
      FROM customers c LEFT JOIN staff s ON s.id = c.preferred_staff_id
-     WHERE ${where.join(' AND ')} ORDER BY c.first_name LIMIT ?`,
-    ...params, limit,
+     WHERE ${whereSql}
+     ORDER BY ${CUSTOMER_SORTS[sort]}
+     LIMIT ? OFFSET ?`,
+    ...params, limit, offset,
   );
-  res.json({ customers: rows, segments: Object.keys(SEGMENTS).concat(['consent']) });
+
+  const from = total ? offset + 1 : 0;
+  const to = total ? Math.min(offset + rows.length, total) : 0;
+  res.json({
+    customers: rows,
+    pagination: {
+      page: currentPage, limit, total, totalPages, from, to,
+      hasPrev: currentPage > 1,
+      hasNext: offset + rows.length < total,
+    },
+    sort,
+    segments: Object.keys(SEGMENTS).concat(['consent']),
+  });
+});
+
+adminRouter.get('/customers/export.csv', canDesk, (req, res) => {
+  const rows = q('SELECT * FROM customers ORDER BY first_name');
+  const body = csv(rows, [
+    { label: 'First name', get: (r) => r.first_name },
+    { label: 'Last name', get: (r) => r.last_name },
+    { label: 'Phone', get: (r) => r.phone },
+    { label: 'Email', get: (r) => r.email },
+    { label: 'Gender', get: (r) => r.gender || '' },
+    { label: 'Language', get: (r) => r.language || '' },
+    { label: 'Tags', get: (r) => r.tags },
+    { label: 'Visits', get: (r) => r.visit_count },
+    { label: 'Spend', get: (r) => (r.total_spend_pence / 100).toFixed(2) },
+    { label: 'Last visit', get: (r) => r.last_visit_at || '' },
+    { label: 'WhatsApp opt-in', get: (r) => (r.whatsapp_opt_in ? 'yes' : 'no') },
+    { label: 'Marketing opt-in', get: (r) => (r.marketing_opt_in ? 'yes' : 'no') },
+  ]);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="clients.csv"');
+  res.send(body);
+});
+
+adminRouter.post('/customers/import', canDesk, (req, res) => {
+  const { csvText, updateExisting } = req.body || {};
+  if (!csvText || typeof csvText !== 'string') {
+    throw new ValidationError({ csvText: 'required' });
+  }
+  res.json(importClients({ csvText, actor: req.user, ip: req.ip, updateExisting: updateExisting === true }));
 });
 
 adminRouter.get('/customers/:id', (req, res, next) => {
@@ -229,11 +504,12 @@ adminRouter.post('/customers', canDesk, (req, res) => {
   const cid = id('cus');
   run(
     `INSERT INTO customers (id,first_name,last_name,phone,email,dob,address,tags,preferred_staff_id,
-       allergies,formula_notes,notes,whatsapp_opt_in,marketing_opt_in,consent_at,created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       allergies,formula_notes,notes,gender,language,whatsapp_opt_in,marketing_opt_in,consent_at,created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     cid, body.firstName, body.lastName || '', phone, body.email || '', body.dob || null,
     body.address || '', body.tags || '', body.preferredStaffId || null,
     body.allergies || '', body.formulaNotes || '', body.notes || '',
+    body.gender || '', body.language || '',
     body.whatsappOptIn === false ? 0 : 1, body.marketingOptIn ? 1 : 0, nowIso(), nowIso(),
   );
   audit({ actor: req.user, action: 'customer.create', entity: 'customer', entityId: cid, detail: body.firstName, ip: req.ip });
@@ -242,12 +518,13 @@ adminRouter.post('/customers', canDesk, (req, res) => {
 
 adminRouter.patch('/customers/:id', canDesk, (req, res) => {
   const body = req.body || {};
-  const existing = q1('SELECT * FROM customers WHERE id = ?', req.params.id);
+
   if (!existing) throw new HttpError(404, 'not_found', 'Client not found');
   const map = {
     firstName: 'first_name', lastName: 'last_name', email: 'email', dob: 'dob',
     address: 'address', tags: 'tags', preferredStaffId: 'preferred_staff_id',
     allergies: 'allergies', formulaNotes: 'formula_notes', notes: 'notes',
+    gender: 'gender', language: 'language',
   };
   const sets = [];
   const params = [];
@@ -276,7 +553,7 @@ adminRouter.patch('/customers/:id', canDesk, (req, res) => {
   res.json({ customer: q1('SELECT * FROM customers WHERE id = ?', req.params.id) });
 });
 
-adminRouter.delete('/customers/:id', canOwner, (req, res) => {
+adminRouter.delete('/customers/:id', canManage, (req, res) => {
   const existing = q1('SELECT * FROM customers WHERE id = ?', req.params.id);
   if (!existing) throw new HttpError(404, 'not_found', 'Client not found');
   tx(() => {
@@ -284,55 +561,172 @@ adminRouter.delete('/customers/:id', canOwner, (req, res) => {
     run('DELETE FROM waitlist WHERE customer_id = ?', req.params.id);
     run('DELETE FROM appointment_items WHERE appointment_id IN (SELECT id FROM appointments WHERE customer_id = ?)', req.params.id);
     run('DELETE FROM appointments WHERE customer_id = ?', req.params.id);
+
+    run('DELETE FROM package_redemptions WHERE purchase_id IN (SELECT id FROM package_purchases WHERE customer_id = ?)', req.params.id);
+    run('DELETE FROM package_purchases WHERE customer_id = ?', req.params.id);
+    run('DELETE FROM treatwell_mappings WHERE local_customer_id = ?', req.params.id);
     run('DELETE FROM customers WHERE id = ?', req.params.id);
   });
-  audit({ actor: req.user, action: 'customer.erase', entity: 'customer', entityId: req.params.id, detail: 'GDPR erasure', ip: req.ip });
-  res.json({ ok: true });
+  audit({ actor: req.user, action: 'customer.delete', entity: 'customer', entityId: req.params.id, detail: `${existing.first_name} ${existing.last_name}`, ip: req.ip });
+  res.json({ ok: true, message: 'Client deleted' });
 });
 
-adminRouter.get('/customers/export.csv', (req, res) => {
-  const rows = q('SELECT * FROM customers ORDER BY first_name');
-  const body = csv(rows, [
-    { label: 'First name', get: (r) => r.first_name },
-    { label: 'Last name', get: (r) => r.last_name },
-    { label: 'Phone', get: (r) => r.phone },
-    { label: 'Email', get: (r) => r.email },
-    { label: 'Tags', get: (r) => r.tags },
-    { label: 'Visits', get: (r) => r.visit_count },
-    { label: 'Spend', get: (r) => (r.total_spend_pence / 100).toFixed(2) },
-    { label: 'Last visit', get: (r) => r.last_visit_at || '' },
-    { label: 'WhatsApp opt-in', get: (r) => (r.whatsapp_opt_in ? 'yes' : 'no') },
-    { label: 'Marketing opt-in', get: (r) => (r.marketing_opt_in ? 'yes' : 'no') },
-  ]);
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="clients.csv"');
-  res.send(body);
+
+
+adminRouter.post('/customers/bulk-delete', canManage, (req, res) => {
+  const { ids } = req.body || {};
+  if (!Array.isArray(ids) || !ids.length) {
+    throw new ValidationError({ ids: 'Please provide client IDs to delete.' });
+  }
+  let deleted = 0;
+  tx(() => {
+    for (const cid of ids) {
+      run('DELETE FROM notifications WHERE customer_id = ?', cid);
+      run('DELETE FROM waitlist WHERE customer_id = ?', cid);
+      run('DELETE FROM appointment_items WHERE appointment_id IN (SELECT id FROM appointments WHERE customer_id = ?)', cid);
+      run('DELETE FROM appointments WHERE customer_id = ?', cid);
+
+      run('DELETE FROM package_redemptions WHERE purchase_id IN (SELECT id FROM package_purchases WHERE customer_id = ?)', cid);
+    run('DELETE FROM package_purchases WHERE customer_id = ?', cid);
+    run('DELETE FROM customers WHERE id = ?', cid);
+      deleted += 1;
+    }
+  });
+  audit({ actor: req.user, action: 'customer.bulk_delete', entity: 'customer', detail: `Bulk deleted ${deleted} clients`, ip: req.ip });
+  res.json({ ok: true, deleted, message: `Successfully deleted ${deleted} client(s).` });
 });
 
 /* ══ services ════════════════════════════════════════════════════════════ */
 
+function normaliseServiceOptions(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  raw.slice(0, 20).forEach((row, index) => {
+    const name = String(row?.name || '').trim().slice(0, 60);
+    const duration = Math.round(Number(row?.durationMin));
+    const price = Math.round(Number(row?.pricePence));
+    const saleRaw = row?.salePricePence;
+    const sale = saleRaw === null || saleRaw === undefined || saleRaw === '' ? null : Math.round(Number(saleRaw));
+    if (!name && !price && !duration) return;
+    if (!name) throw new ValidationError({ options: `Pricing option ${index + 1} needs a name` });
+    if (!Number.isFinite(duration) || duration < 5 || duration > 480) {
+      throw new ValidationError({ options: `Pricing option ${index + 1} needs a duration between 5 and 480 minutes` });
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      throw new ValidationError({ options: `Pricing option ${index + 1} needs a valid price` });
+    }
+    if (sale !== null && (!Number.isFinite(sale) || sale < 0)) {
+      throw new ValidationError({ options: `Pricing option ${index + 1} has an invalid sale price` });
+    }
+    out.push({ name, duration_min: duration, price_pence: price, sale_price_pence: sale, sort_order: index });
+  });
+  return out;
+}
+
+function writeServiceOptions(serviceId, options) {
+  run('DELETE FROM service_options WHERE service_id = ?', serviceId);
+  for (const option of options) {
+    run(
+      `INSERT INTO service_options (id, service_id, name, duration_min, price_pence, sale_price_pence, sort_order, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      id('svo'), serviceId, option.name, option.duration_min, option.price_pence,
+      option.sale_price_pence, option.sort_order, nowIso(),
+    );
+  }
+}
+
+function writeServiceTeam(serviceId, staffIds) {
+  run('DELETE FROM staff_skills WHERE service_id = ?', serviceId);
+  for (const staffId of [...new Set(staffIds)]) {
+    if (q1('SELECT id FROM staff WHERE id = ?', staffId)) {
+      run('INSERT OR IGNORE INTO staff_skills (staff_id, service_id) VALUES (?,?)', staffId, serviceId);
+    }
+  }
+}
+
 adminRouter.get('/services', (req, res) => {
-  const services = q('SELECT * FROM services ORDER BY sort_order');
+  const services = q(
+    `SELECT s.*, o.title AS offer_title, o.kind AS offer_kind, o.value AS offer_value,
+            o.active AS offer_active, o.starts_on AS offer_starts_on, o.ends_on AS offer_ends_on
+     FROM services s LEFT JOIN offers o ON o.id = s.discount_offer_id
+     ORDER BY s.sort_order, s.name`,
+  );
   const skills = q('SELECT staff_id, service_id FROM staff_skills');
-  for (const svc of services) svc.staffIds = skills.filter((s) => s.service_id === svc.id).map((s) => s.staff_id);
+  const options = q('SELECT * FROM service_options ORDER BY sort_order, name');
+  for (const svc of services) {
+    svc.staffIds = skills.filter((s) => s.service_id === svc.id).map((s) => s.staff_id);
+    svc.options = options.filter((o) => o.service_id === svc.id);
+    if (!svc.options.length) {
+      svc.options = [{
+        id: null, service_id: svc.id, name: 'Standard', duration_min: svc.duration_min,
+        price_pence: svc.price_pence, sale_price_pence: null, synthetic: true,
+      }];
+    }
+    svc.offer = svc.offer_title ? {
+      id: svc.discount_offer_id, title: svc.offer_title, kind: svc.offer_kind,
+      value: svc.offer_value, active: svc.offer_active,
+      startsOn: svc.offer_starts_on, endsOn: svc.offer_ends_on,
+    } : null;
+    delete svc.offer_title; delete svc.offer_kind; delete svc.offer_value;
+    delete svc.offer_active; delete svc.offer_starts_on; delete svc.offer_ends_on;
+  }
   res.json({ services });
+});
+
+adminRouter.get('/services/template.csv', canManage, (req, res) => {
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="services-template.csv"');
+  res.send(getServiceCsvTemplate());
+});
+
+adminRouter.get('/services/template.xls', canManage, (req, res) => {
+  res.setHeader('Content-Type', 'application/vnd.ms-excel; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="services-template.xls"');
+  res.send(getServiceExcelXmlTemplate());
+});
+
+adminRouter.post('/services/import', canManage, (req, res) => {
+  const { csvText, updateExisting } = req.body || {};
+  if (!csvText || typeof csvText !== 'string') {
+    throw new ValidationError({ csvText: 'required' });
+  }
+  res.json(importServices({ csvText, actor: req.user, ip: req.ip, updateExisting: updateExisting !== false }));
 });
 
 adminRouter.post('/services', canManage, (req, res) => {
   const body = req.body || {};
-  requireFields(body, {
-    name: { required: true, maxLen: 80 },
-    durationMin: { required: true, type: 'int', min: 5, max: 480 },
-    pricePence: { required: true, type: 'int', min: 0 },
-  });
+  requireFields(body, { name: { required: true, maxLen: 80 } });
+  const options = normaliseServiceOptions(body.options) || [];
+  const first = options[0];
+  const durationMin = first ? first.duration_min : Number(body.durationMin);
+  const pricePence = first ? first.price_pence : Number(body.pricePence);
+  if (!Number.isFinite(durationMin) || durationMin < 5 || durationMin > 480) {
+    throw new ValidationError({ durationMin: 'Choose a duration between 5 and 480 minutes' });
+  }
+  if (!Number.isFinite(pricePence) || pricePence < 0) {
+    throw new ValidationError({ pricePence: 'Enter a valid price' });
+  }
   const sid = id('svc');
+  const catName = (body.category || 'Hair').trim();
+  run('INSERT OR IGNORE INTO categories (id, name, sort_order, created_at) VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories), ?)', id('cat'), catName, nowIso());
+  const offerId = body.discountOfferId && q1('SELECT id FROM offers WHERE id = ?', body.discountOfferId)
+    ? body.discountOfferId : null;
   run(
     `INSERT INTO services (id,name,category,description,duration_min,buffer_min,price_pence,deposit_pence,
-       online_bookable,active,sort_order,created_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)`,
-    sid, body.name, body.category || 'Hair', body.description || '',
-    body.durationMin, body.bufferMin ?? 10, body.pricePence, body.depositPence ?? 0,
-    body.onlineBookable === false ? 0 : 1, Number(body.sortOrder) || 99, nowIso(),
+       online_bookable,widget_bookable,internal_only,fine_print,discount_offer_id,active,sort_order,created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+    sid, body.name, catName, body.description || '',
+    durationMin, Number(body.bufferMin) || 0, pricePence, Number(body.depositPence) || 0,
+    body.onlineBookable === false ? 0 : 1,
+    body.widgetBookable === false ? 0 : 1,
+    body.internalOnly === true ? 1 : 0,
+    body.finePrint || '', offerId,
+    Number(body.sortOrder) || 99, nowIso(),
   );
+  tx(() => {
+    if (options.length) writeServiceOptions(sid, options);
+    if (Array.isArray(body.staffIds)) writeServiceTeam(sid, body.staffIds);
+  });
   audit({ actor: req.user, action: 'service.create', entity: 'service', entityId: sid, detail: body.name, ip: req.ip });
   res.status(201).json({ service: q1('SELECT * FROM services WHERE id = ?', sid) });
 });
@@ -342,27 +736,133 @@ adminRouter.patch('/services/:id', canManage, (req, res) => {
   const existing = q1('SELECT * FROM services WHERE id = ?', req.params.id);
   if (!existing) throw new HttpError(404, 'not_found', 'Service not found');
   const map = {
-    name: 'name', category: 'category', description: 'description',
+    name: 'name', category: 'category', description: 'description', finePrint: 'fine_print',
     durationMin: 'duration_min', bufferMin: 'buffer_min', pricePence: 'price_pence',
     depositPence: 'deposit_pence', sortOrder: 'sort_order',
   };
   const sets = []; const params = [];
+  if (body.category) {
+    body.category = body.category.trim();
+    run('INSERT OR IGNORE INTO categories (id, name, sort_order, created_at) VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories), ?)', id('cat'), body.category, nowIso());
+  }
   for (const [key, col] of Object.entries(map)) {
     if (body[key] !== undefined) { sets.push(`${col} = ?`); params.push(body[key]); }
   }
   if (body.onlineBookable !== undefined) { sets.push('online_bookable = ?'); params.push(body.onlineBookable ? 1 : 0); }
+  if (body.widgetBookable !== undefined) { sets.push('widget_bookable = ?'); params.push(body.widgetBookable ? 1 : 0); }
+  if (body.internalOnly !== undefined) { sets.push('internal_only = ?'); params.push(body.internalOnly ? 1 : 0); }
   if (body.active !== undefined) { sets.push('active = ?'); params.push(body.active ? 1 : 0); }
-  if (!sets.length) return res.json({ service: existing });
-  params.push(req.params.id);
-  run(`UPDATE services SET ${sets.join(', ')} WHERE id = ?`, ...params);
+  if (body.discountOfferId !== undefined) {
+    const offerId = body.discountOfferId && q1('SELECT id FROM offers WHERE id = ?', body.discountOfferId)
+      ? body.discountOfferId : null;
+    sets.push('discount_offer_id = ?'); params.push(offerId);
+  }
+
+  const options = normaliseServiceOptions(body.options);
+  if (options && options.length) {
+    // The first pricing row is the default, so keep the bookable service in sync.
+    sets.push('duration_min = ?', 'price_pence = ?');
+    params.push(options[0].duration_min, options[0].price_pence);
+  }
+
+  tx(() => {
+    if (sets.length) {
+      params.push(req.params.id);
+      run(`UPDATE services SET ${sets.join(', ')} WHERE id = ?`, ...params);
+    }
+    if (options) writeServiceOptions(req.params.id, options);
+    if (Array.isArray(body.staffIds)) writeServiceTeam(req.params.id, body.staffIds);
+  });
+
+  if (!sets.length && !options && !Array.isArray(body.staffIds)) {
+    return res.json({ service: existing });
+  }
   audit({ actor: req.user, action: 'service.update', entity: 'service', entityId: req.params.id, ip: req.ip });
   res.json({ service: q1('SELECT * FROM services WHERE id = ?', req.params.id) });
 });
 
 adminRouter.delete('/services/:id', canManage, (req, res) => {
-  run('UPDATE services SET active = 0, online_bookable = 0 WHERE id = ?', req.params.id);
-  audit({ actor: req.user, action: 'service.deactivate', entity: 'service', entityId: req.params.id, ip: req.ip });
+  const existing = q1('SELECT * FROM services WHERE id = ?', req.params.id);
+  if (!existing) throw new HttpError(404, 'not_found', 'Service not found');
+  tx(() => {
+    run('DELETE FROM service_options WHERE service_id = ?', req.params.id);
+    run('DELETE FROM staff_skills WHERE service_id = ?', req.params.id);
+    run('DELETE FROM appointment_items WHERE service_id = ?', req.params.id);
+    run('DELETE FROM services WHERE id = ?', req.params.id);
+  });
+  audit({ actor: req.user, action: 'service.delete', entity: 'service', entityId: req.params.id, detail: existing.name, ip: req.ip });
+  res.json({ ok: true, deleted: true, message: `${existing.name} has been removed from the database.` });
+});
+
+// ---------- Service Categories CRUD ----------
+// List categories
+adminRouter.get('/categories', (req, res) => {
+  const rows = q(`
+    SELECT c.*, (SELECT COUNT(*) FROM services s WHERE s.category = c.name) AS service_count
+    FROM categories c ORDER BY c.sort_order, c.name
+  `);
+  res.json({ categories: rows });
+});
+
+// Reorder category headers in one call.
+adminRouter.post('/categories/reorder', canManage, (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+  if (!ids.length) throw new ValidationError({ ids: 'required' });
+  tx(() => {
+    ids.forEach((catId, index) => {
+      run('UPDATE categories SET sort_order = ? WHERE id = ?', index + 1, catId);
+    });
+  });
+  audit({ actor: req.user, action: 'category.reorder', entity: 'category', detail: ids.join(','), ip: req.ip });
   res.json({ ok: true });
+});
+
+// Create category
+adminRouter.post('/categories', canManage, (req, res) => {
+  const body = req.body || {};
+  requireFields(body, { name: { required: true, maxLen: 80 } });
+  const cleanName = body.name.trim();
+  const existing = q1('SELECT * FROM categories WHERE LOWER(name) = LOWER(?)', cleanName);
+  if (existing) {
+    return res.status(200).json({ category: existing, existed: true });
+  }
+  const cid = id('cat');
+  const nextOrder = (q1('SELECT COALESCE(MAX(sort_order), 0) AS n FROM categories')?.n || 0) + 1;
+  run('INSERT INTO categories (id, name, sort_order, created_at) VALUES (?, ?, ?, ?)', cid, cleanName, nextOrder, nowIso());
+  audit({ actor: req.user, action: 'category.create', entity: 'category', entityId: cid, detail: cleanName, ip: req.ip });
+  res.status(201).json({ category: q1('SELECT * FROM categories WHERE id = ?', cid) });
+});
+
+// Update category (rename / reorder)
+adminRouter.patch('/categories/:id', canManage, (req, res) => {
+  const body = req.body || {};
+  const existing = q1('SELECT * FROM categories WHERE id = ?', req.params.id);
+  if (!existing) throw new HttpError(404, 'not_found', 'Category not found');
+  if (body.name !== undefined) {
+    const newName = body.name.trim();
+    run('UPDATE categories SET name = ? WHERE id = ?', newName, req.params.id);
+    run('UPDATE services SET category = ? WHERE category = ?', newName, existing.name);
+  }
+  if (body.sortOrder !== undefined) {
+    run('UPDATE categories SET sort_order = ? WHERE id = ?', Number(body.sortOrder) || 0, req.params.id);
+  }
+  audit({ actor: req.user, action: 'category.update', entity: 'category', entityId: req.params.id, ip: req.ip });
+  res.json({ category: q1('SELECT * FROM categories WHERE id = ?', req.params.id) });
+});
+
+// Delete category
+adminRouter.delete('/categories/:id', canManage, (req, res) => {
+  const existing = q1('SELECT * FROM categories WHERE id = ?', req.params.id);
+  if (!existing) throw new HttpError(404, 'not_found', 'Category not found');
+  const serviceCount = q1('SELECT COUNT(*) AS n FROM services WHERE category = ?', existing.name)?.n || 0;
+  if (serviceCount > 0) {
+    const fallback = req.query.reassignTo ? req.query.reassignTo.trim() : 'General';
+    run('INSERT OR IGNORE INTO categories (id, name, created_at) VALUES (?, ?, ?)', id('cat'), fallback, nowIso());
+    run('UPDATE services SET category = ? WHERE category = ?', fallback, existing.name);
+  }
+  run('DELETE FROM categories WHERE id = ?', req.params.id);
+  audit({ actor: req.user, action: 'category.delete', entity: 'category', entityId: req.params.id, detail: existing.name, ip: req.ip });
+  res.json({ ok: true, deleted: true, message: `Category "${existing.name}" removed.` });
 });
 
 /* ══ staff ═══════════════════════════════════════════════════════════════ */
@@ -421,8 +921,114 @@ adminRouter.patch('/staff/:id', canManage, (req, res) => {
 });
 
 adminRouter.delete('/staff/:id', canManage, (req, res) => {
-  run('UPDATE staff SET active = 0 WHERE id = ?', req.params.id);
-  audit({ actor: req.user, action: 'staff.deactivate', entity: 'staff', entityId: req.params.id, ip: req.ip });
+  const existing = q1('SELECT * FROM staff WHERE id = ?', req.params.id);
+  if (!existing) throw new HttpError(404, 'not_found', 'Staff member not found');
+
+  tx(() => {
+    run('DELETE FROM appointment_items WHERE appointment_id IN (SELECT id FROM appointments WHERE staff_id = ?)', req.params.id);
+    run('DELETE FROM appointments WHERE staff_id = ?', req.params.id);
+    run('DELETE FROM staff_skills WHERE staff_id = ?', req.params.id);
+    run('DELETE FROM shifts WHERE staff_id = ?', req.params.id);
+    run('DELETE FROM time_off WHERE staff_id = ?', req.params.id);
+    run('DELETE FROM users WHERE staff_id = ?', req.params.id);
+    run('UPDATE customers SET preferred_staff_id = NULL WHERE preferred_staff_id = ?', req.params.id);
+    run('DELETE FROM staff WHERE id = ?', req.params.id);
+  });
+
+  audit({ actor: req.user, action: 'staff.delete', entity: 'staff', entityId: req.params.id, detail: existing.name, ip: req.ip });
+  res.json({ ok: true, deleted: true, message: `${existing.name} has been permanently removed from the database.` });
+});
+
+// Update the login access of an existing team member. Owner only; never creates accounts.
+adminRouter.patch('/staff/:id/access', canOwner, (req, res) => {
+  const body = req.body || {};
+  const member = q1('SELECT * FROM staff WHERE id = ?', req.params.id);
+  if (!member) throw new HttpError(404, 'not_found', 'Staff member not found');
+  const user = q1('SELECT * FROM users WHERE staff_id = ?', member.id);
+  if (!user) throw new HttpError(409, 'no_login', 'This team member does not have a login account.');
+
+  const role = body.role === undefined ? user.role : String(body.role);
+  if (!ROLES.includes(role)) throw new ValidationError({ role: 'Choose a valid access level' });
+  const active = body.active === undefined ? !!user.active : !!body.active;
+
+  if (user.id === req.user.id && (role !== user.role || !active)) {
+    throw new HttpError(409, 'self_lockout', 'You cannot change your own access level.');
+  }
+  if (user.role === 'owner' && user.active && (role !== 'owner' || !active)) {
+    const owners = q1("SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = 1");
+    if ((owners?.n || 0) <= 1) {
+      throw new HttpError(409, 'last_owner', 'At least one active owner must remain.');
+    }
+  }
+
+  run('UPDATE users SET role = ?, active = ? WHERE id = ?', role, active ? 1 : 0, user.id);
+  audit({
+    actor: req.user, action: 'staff.access', entity: 'user', entityId: user.id,
+    detail: `${member.name}: ${role}${active ? '' : ' (login disabled)'}`, ip: req.ip,
+  });
+  res.json({ user: q1('SELECT id, email, role, active FROM users WHERE id = ?', user.id) });
+});
+
+/* ══ waitlist ══════════════════════════════════════════════════════════════ */
+
+adminRouter.get('/waitlist', (req, res) => {
+  const date = req.query.date ? String(req.query.date) : null;
+  let sql = `SELECT w.*, c.first_name, c.last_name, c.phone, c.email,
+                    s.name AS service_name, st.name AS staff_name
+             FROM waitlist w
+             JOIN customers c ON c.id = w.customer_id
+             LEFT JOIN services s ON s.id = w.service_id
+             LEFT JOIN staff st ON st.id = w.staff_id
+             WHERE w.status = 'waiting'`;
+  const params = [];
+  if (date) {
+    sql += ` AND w.from_date <= ? AND w.to_date >= ?`;
+    params.push(date, date);
+  }
+  sql += ` ORDER BY w.created_at ASC`;
+  const entries = q(sql, ...params);
+  res.json({ waitlist: entries });
+});
+
+adminRouter.post('/waitlist', canDesk, (req, res) => {
+  const body = req.body || {};
+  requireFields(body, {
+    firstName: { required: true, maxLen: 60 },
+    phone: { required: true, type: 'phone' },
+    fromDate: { required: true, type: 'date' },
+    toDate: { required: true, type: 'date' },
+  });
+  const phone = normalisePhone(body.phone);
+  let customer = q1('SELECT * FROM customers WHERE phone = ?', phone);
+  if (!customer) {
+    const cid = id('cus');
+    run(`INSERT INTO customers (id,first_name,last_name,phone,email,whatsapp_opt_in,marketing_opt_in,consent_at,created_at)
+         VALUES (?,?,?,?,?,1,0,?,?)`, cid, body.firstName, body.lastName || '', phone, body.email || '', nowIso(), nowIso());
+    customer = q1('SELECT * FROM customers WHERE id = ?', cid);
+  }
+  const wId = id('wlt');
+  run(`INSERT INTO waitlist (id,customer_id,service_id,staff_id,from_date,to_date,notes,status,created_at)
+       VALUES (?,?,?,?,?,?,?,'waiting',?)`,
+    wId, customer.id, body.serviceId || null, body.staffId || null,
+    body.fromDate, body.toDate, body.notes || '', nowIso());
+
+  audit({ actor: req.user, action: 'waitlist.create', entity: 'waitlist', entityId: wId, ip: req.ip });
+  res.status(201).json({ ok: true, id: wId });
+});
+
+adminRouter.patch('/waitlist/:id', canDesk, (req, res) => {
+  const status = req.body?.status;
+  if (!['waiting', 'contacted', 'booked', 'cancelled'].includes(status)) {
+    throw new ValidationError({ status: 'invalid status' });
+  }
+  run('UPDATE waitlist SET status = ? WHERE id = ?', status, req.params.id);
+  audit({ actor: req.user, action: `waitlist.${status}`, entity: 'waitlist', entityId: req.params.id, ip: req.ip });
+  res.json({ ok: true });
+});
+
+adminRouter.delete('/waitlist/:id', canDesk, (req, res) => {
+  run("UPDATE waitlist SET status = 'cancelled' WHERE id = ?", req.params.id);
+  audit({ actor: req.user, action: 'waitlist.dismiss', entity: 'waitlist', entityId: req.params.id, ip: req.ip });
   res.json({ ok: true });
 });
 
@@ -441,6 +1047,7 @@ adminRouter.get('/rota', (req, res) => {
   }));
   res.json({
     weekStart,
+    weekEnd,
     days: Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)),
     grid,
     conflicts: rotaConflicts(weekStart, weekEnd),
@@ -462,8 +1069,9 @@ adminRouter.post('/rota', canManage, (req, res) => {
     throw new HttpError(409, 'shift_overlap', 'That person already has a shift overlapping this time.');
   }
   const shiftId = id('sft');
-  run('INSERT INTO shifts (id,staff_id,work_date,start_time,end_time,break_min,notes,created_at) VALUES (?,?,?,?,?,?,?,?)',
-    shiftId, body.staffId, body.date, body.start, body.end, Number(body.breakMin) || 0, body.notes || '', nowIso());
+  const source = ['manual', 'recurring', 'copy', 'pattern'].includes(body.source) ? body.source : 'manual';
+  run('INSERT INTO shifts (id,staff_id,work_date,start_time,end_time,break_min,notes,source,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+    shiftId, body.staffId, body.date, body.start, body.end, Number(body.breakMin) || 0, body.notes || '', source, nowIso());
   audit({ actor: req.user, action: 'rota.create', entity: 'shift', entityId: shiftId, detail: `${body.date} ${body.start}-${body.end}`, ip: req.ip });
   res.status(201).json({ shift: q1('SELECT * FROM shifts WHERE id = ?', shiftId) });
 });
@@ -482,10 +1090,12 @@ adminRouter.patch('/rota/:id', canManage, (req, res) => {
   if (shiftOverlap({ staffId: next.staffId, date: next.date, start: next.start, end: next.end, ignoreId: shift.id }).length) {
     throw new HttpError(409, 'shift_overlap', 'That person already has a shift overlapping this time.');
   }
-  run('UPDATE shifts SET staff_id=?, work_date=?, start_time=?, end_time=?, break_min=?, notes=? WHERE id=?',
+  run('UPDATE shifts SET staff_id=?, work_date=?, start_time=?, end_time=?, break_min=?, notes=?, source=? WHERE id=?',
     next.staffId, next.date, next.start, next.end,
     body.breakMin !== undefined ? Number(body.breakMin) : shift.break_min,
-    body.notes !== undefined ? body.notes : shift.notes, shift.id);
+    body.notes !== undefined ? body.notes : shift.notes,
+    ['manual', 'recurring', 'copy', 'pattern'].includes(body.source) ? body.source : 'manual',
+    shift.id);
   audit({ actor: req.user, action: 'rota.update', entity: 'shift', entityId: shift.id, ip: req.ip });
   res.json({ shift: q1('SELECT * FROM shifts WHERE id = ?', shift.id) });
 });
@@ -515,8 +1125,8 @@ adminRouter.post('/rota/copy', canManage, (req, res) => {
       const date = addDays(to, offset);
       const exists = q1('SELECT id FROM shifts WHERE staff_id=? AND work_date=? AND start_time=?', sh.staff_id, date, sh.start_time);
       if (exists) { skipped += 1; continue; }
-      run('INSERT INTO shifts (id,staff_id,work_date,start_time,end_time,break_min,notes,created_at) VALUES (?,?,?,?,?,?,?,?)',
-        id('sft'), sh.staff_id, date, sh.start_time, sh.end_time, sh.break_min, sh.notes, nowIso());
+      run('INSERT INTO shifts (id,staff_id,work_date,start_time,end_time,break_min,notes,source,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+        id('sft'), sh.staff_id, date, sh.start_time, sh.end_time, sh.break_min, sh.notes, 'copy', nowIso());
       copied += 1;
     }
   });
@@ -540,14 +1150,70 @@ adminRouter.post('/rota/template', canManage, (req, res) => {
         const offset = (day + 6) % 7;
         const date = addDays(week, offset);
         if (q1('SELECT id FROM shifts WHERE staff_id=? AND work_date=?', member.id, date)) continue;
-        run('INSERT INTO shifts (id,staff_id,work_date,start_time,end_time,break_min,notes,created_at) VALUES (?,?,?,?,?,?,?,?)',
-          id('sft'), member.id, date, start, end, 30, 'From pattern', nowIso());
+        run('INSERT INTO shifts (id,staff_id,work_date,start_time,end_time,break_min,notes,source,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+          id('sft'), member.id, date, start, end, 30, 'From pattern', 'pattern', nowIso());
         created += 1;
       }
     }
   });
   audit({ actor: req.user, action: 'rota.template', entity: 'shift', detail: `${week} (${created})`, ip: req.ip });
   res.json({ ok: true, created, weekStart: week });
+});
+
+// Create a recurring weekly shift pattern. Every occurrence is validated before any write,
+// so a clash never leaves a half-built series behind.
+adminRouter.post('/rota/recurring', canManage, (req, res) => {
+  const body = req.body || {};
+  requireFields(body, {
+    staffId: { required: true },
+    startDate: { required: true, type: 'date' },
+    start: { required: true, type: 'time' },
+    end: { required: true, type: 'time' },
+  });
+  if (body.start >= body.end) throw new ValidationError({ end: 'must be after the start time' });
+  if (!q1('SELECT id FROM staff WHERE id = ?', body.staffId)) {
+    throw new HttpError(404, 'not_found', 'Staff member not found');
+  }
+  const weekdays = Array.isArray(body.weekdays)
+    ? [...new Set(body.weekdays.map(Number))]
+    : [];
+  if (!weekdays.length || weekdays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
+    throw new ValidationError({ weekdays: 'Choose at least one day of the week' });
+  }
+  const weeks = Math.min(26, Math.max(1, Math.round(Number(body.weeks) || 4)));
+  const breakMin = Math.max(0, Math.round(Number(body.breakMin) || 0));
+  const notes = String(body.notes || 'Recurring schedule').slice(0, 200);
+  const weekStart = startOfWeek(body.startDate);
+
+  const dates = [];
+  for (let w = 0; w < weeks; w += 1) {
+    for (const weekday of weekdays.sort((a, b) => a - b)) {
+      dates.push(addDays(weekStart, w * 7 + ((weekday + 6) % 7)));
+    }
+  }
+
+  const planned = [];
+  const skipped = [];
+  for (const date of dates) {
+    const clash = shiftOverlap({ staffId: body.staffId, date, start: body.start, end: body.end });
+    if (clash.length || planned.includes(date)) { skipped.push(date); continue; }
+    planned.push(date);
+  }
+  if (!planned.length) {
+    throw new HttpError(409, 'no_availability', 'Every date in that pattern already has a shift or clashes.');
+  }
+
+  tx(() => {
+    for (const date of planned) {
+      run('INSERT INTO shifts (id,staff_id,work_date,start_time,end_time,break_min,notes,source,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+        id('sft'), body.staffId, date, body.start, body.end, breakMin, notes, 'recurring', nowIso());
+    }
+  });
+  audit({
+    actor: req.user, action: 'rota.recurring', entity: 'shift',
+    detail: `${body.staffId} ${body.start}-${body.end} x${planned.length} (${weeks}w)`, ip: req.ip,
+  });
+  res.status(201).json({ ok: true, created: planned.length, skipped: skipped.length, dates: planned });
 });
 
 /* ══ time off ════════════════════════════════════════════════════════════ */
@@ -732,9 +1398,14 @@ adminRouter.patch('/packages/:id', canManage, (req, res) => {
 });
 
 adminRouter.delete('/packages/:id', canManage, (req, res) => {
-  run('UPDATE package_plans SET active = 0, online = 0 WHERE id = ?', req.params.id);
-  audit({ actor: req.user, action: 'package_plan.deactivate', entity: 'package_plan', entityId: req.params.id, ip: req.ip });
-  res.json({ ok: true });
+  const existing = q1('SELECT * FROM package_plans WHERE id = ?', req.params.id);
+  if (!existing) throw new HttpError(404, 'not_found', 'Package plan not found');
+  tx(() => {
+    run('DELETE FROM customer_packages WHERE plan_id = ?', req.params.id);
+    run('DELETE FROM package_plans WHERE id = ?', req.params.id);
+  });
+  audit({ actor: req.user, action: 'package_plan.delete', entity: 'package_plan', entityId: req.params.id, detail: existing.name, ip: req.ip });
+  res.json({ ok: true, deleted: true, message: `${existing.name} has been removed from the database.` });
 });
 
 adminRouter.get('/package-purchases', (req, res) => {
@@ -1146,24 +1817,4 @@ adminRouter.patch('/treatwell/settings', canOwner, (req, res) => {
   }
   audit({ actor: req.user, action: 'treatwell.settings_update', entity: 'settings', detail: Object.keys(body).join(','), ip: req.ip });
   res.json({ settings: allSettings() });
-});
-
-adminRouter.get('/appointments/export.csv', canManage, (req, res) => {
-  const rows = listAppointments({ from: req.query.from, to: req.query.to, limit: 2000 });
-  const body = csv(rows, [
-    { label: 'Reference', get: (r) => r.reference },
-    { label: 'Date', get: (r) => r.date },
-    { label: 'Start', get: (r) => r.time },
-    { label: 'End', get: (r) => r.endTime },
-    { label: 'Client', get: (r) => `${r.first_name} ${r.last_name}` },
-    { label: 'Phone', get: (r) => r.phone },
-    { label: 'Staff', get: (r) => r.staff_name },
-    { label: 'Services', get: (r) => r.items.map((i) => i.name_snapshot).join(' + ') },
-    { label: 'Status', get: (r) => r.status },
-    { label: 'Total', get: (r) => (r.total_pence / 100).toFixed(2) },
-    { label: 'Paid', get: (r) => (r.paid_pence / 100).toFixed(2) },
-  ]);
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="appointments.csv"');
-  res.send(body);
 });

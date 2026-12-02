@@ -163,9 +163,11 @@ functions so future changes are repeatable and auditable. Test fresh install and
 
 ### P1.3 User administration and password lifecycle
 
-Accounts are seed-only. Add owner-only user management: create, edit role, link to staff, deactivate,
-reset password, force sign-out. Add a password-change flow for the signed-in user. Consider a
-session version column to invalidate cookies after a password change.
+Accounts are seed-only plus a limited owner-only access editor: an existing linked login's role and
+active flag can be changed from the Team directory. Add full owner-only user management: create,
+invite, link an unlinked login to a staff record, deactivate, reset password, force sign-out. Add a
+password-change flow for the signed-in user. Consider a session version column to invalidate cookies
+after a password change.
 
 ### P1.4 CSRF hardening
 

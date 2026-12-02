@@ -379,3 +379,48 @@ MIT License — see [LICENSE](LICENSE)
 
 - Built for independent salons needing a self-hosted, privacy-first alternative to SaaS platforms
 - Inspired by real salon workflows: paper diaries, WhatsApp chaos, and Treatwell dependency
+
+## 📁 Version Control & Publishing
+
+The project is designed to be managed with **Git** and deployed from a public repository (e.g., GitHub). Below are the minimal steps to commit the changes you have made (including the new WhatsApp‑UK helper) and push them to a remote:
+
+```bash
+# 1. Initialise the repo (only needed once)
+git init
+# 2. Add a remote – replace with your own URL
+git remote add origin https://github.com/<your‑username>/salon-suite.git
+
+# 3. Stage all changes (including newly added files)
+git add .
+
+# 4. Commit with a clear message
+git commit -m "Add UK‑only WhatsApp active‑check helper and documentation"
+
+# 5. Push to the remote (first push may need to set the upstream branch)
+git branch -M main   # create/rename the default branch
+git push -u origin main
+```
+
+### Recommended Git workflow
+1. **Create a feature branch** for every new piece of work:
+   ```bash
+   git checkout -b feature/whatsapp-uk-check
+   ```
+2. **Make changes**, run tests, and ensure the app still starts.
+3. **Open a Pull Request** on GitHub – this gives you a place for code review and CI checks.
+4. **Merge** the PR back into `main` using the *Squash and merge* option to keep a tidy history.
+5. **Tag a release** when you are ready to ship a new version:
+   ```bash
+   git tag -a v1.2.0 -m "Add UK WhatsApp check"
+   git push origin v1.2.0
+   ```
+
+### CI / GitHub Actions (optional)
+You can enable the pre‑configured CI workflow located at `.github/workflows/ci.yml`. It runs `npm ci` and executes the unit tests on every push/PR. To activate it:
+1. Push the repository to GitHub.
+2. Enable *GitHub Actions* in the repository settings.
+3. The workflow will trigger automatically.
+
+---
+
+*Happy coding! 🎉*

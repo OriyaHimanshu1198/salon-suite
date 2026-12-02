@@ -27,7 +27,7 @@ Auth uses an HttpOnly cookie (`ss_session`) set by `POST /api/auth/login`. Admin
 | GET | `/api/public/site` | — | `{salon, content, hours, offers, services, staff, categories}` |
 | GET | `/api/public/services` | — | Active, bookable services |
 | GET | `/api/public/staff` | — | Active staff with `serviceIds[]` |
-| GET | `/api/public/availability` | `?serviceIds=a,b&staffId=any&date=2026-05-04` | `{date, slots:[{start, end, staffId, staffName}]}` |
+| GET | `/api/public/availability` | `?serviceIds=a,b&staffId=any&date=2026-05-04` | `{date, durationMin, pricePence, slots:[{start, end, staffId, staffName}], reason?, message?}` |
 | GET | `/api/public/availability/month` | `?serviceIds=a,b&staffId=any&month=2026-05` | `{month, days:[{date, count}]}` |
 | POST | `/api/public/bookings` | see below | `201 {appointment, reference, whatsappLink}` |
 | GET | `/api/public/bookings/:reference` | `?phone=07700...` | Booking summary (phone must match) |
@@ -68,8 +68,9 @@ Auth uses an HttpOnly cookie (`ss_session`) set by `POST /api/auth/login`. Admin
 | Method | Path | Query | Returns |
 |---|---|---|---|
 | GET | `/api/admin/dashboard` | `?date=2026-05-04` | KPIs + today's appointments + unread messages |
+| GET | `/api/admin/availability` | `?serviceIds=a,b&staffId=any&date=2026-12-01` | Desk slots for that day; ignores the online notice so walk-ins can use the free time left today. Returns `reason`/`message` when empty |
 | GET | `/api/admin/appointments` | `?from&to&staffId&status&q` | Appointments with customer + items |
-| POST | `/api/admin/appointments` | booking payload + `{status, source, depositPence}` | Created appointment |
+| POST | `/api/admin/appointments` | booking payload + `{status, source, depositPence}`; `start` may be any minute for desk/walk-in bookings | Created appointment |
 | PATCH | `/api/admin/appointments/:id` | `{start?, staffId?, serviceIds?, notes?, internalNotes?}` | Re-validated move |
 | POST | `/api/admin/appointments/:id/status` | `{status, reason?}` | Updated; queues follow-up messages |
 | POST | `/api/admin/appointments/:id/payment` | `{amountPence, method}` | Records payment, updates balance |
@@ -81,12 +82,18 @@ Side effects: `confirmed` queues the reminder; `cancelled` queues the cancellati
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/admin/customers` | `?q&segment&limit` — `segment` ∈ `all,vip,lapsed,new,colour,marketing` |
+| GET | `/api/admin/customers` | `?q&segment&page&limit&sort` — `segment` ∈ `all,vip,lapsed,new,colour,nails,marketing,consent` |
 | GET | `/api/admin/customers/:id` | Profile + appointments + notifications + stats |
 | POST | `/api/admin/customers` | Create; 409 on duplicate phone |
 | PATCH | `/api/admin/customers/:id` | Partial update incl. consent flags |
 | DELETE | `/api/admin/customers/:id` | GDPR erase (also removes appointments' PII link) |
 | GET | `/api/admin/customers/export.csv` | Download all clients |
+
+The list endpoint returns `customers`, `segments`, `sort` and a `pagination` object
+(`page`, `limit`, `total`, `totalPages`, `from`, `to`, `hasPrev`, `hasNext`). `q` matches first
+name, last name, phone or email; terms of three or more characters use the FTS5 trigram index and
+shorter terms fall back to `LIKE`. Defaults are `page=1`, `limit=50` (maximum 200) and `sort=name`;
+other sorts are `last_name`, `recent`, `last_visit`, `spend` and `visits`.
 
 ## 5. Admin — services & staff
 
@@ -97,17 +104,19 @@ Side effects: `confirmed` queues the reminder; `cancelled` queues the cancellati
 | GET/POST | `/api/admin/staff` | List (with skills + weekly hours) / create |
 | PATCH/DELETE | `/api/admin/staff/:id` | Update / deactivate |
 | PUT | `/api/admin/staff/:id/skills` | `{serviceIds: []}` |
+| PATCH | `/api/admin/staff/:id/access` | Owner only: `{role?, active?}` for an existing linked login |
 
 ## 6. Admin — rota
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/admin/rota` | `?week=2026-05-04` (any date in week) → grid + conflicts |
-| POST | `/api/admin/rota` | `{staffId, date, start, end, breakMin?, notes?}` → 409 on overlap |
-| PATCH | `/api/admin/rota/:id` | Edit a shift |
+| GET | `/api/admin/rota` | `?week=2026-05-04` (any date in week) → weekStart, weekEnd, days, grid, conflicts, hours |
+| POST | `/api/admin/rota` | `{staffId, date, start, end, breakMin?, notes?, source?}` → 409 on overlap |
+| PATCH | `/api/admin/rota/:id` | Edit a shift; an edited generated shift becomes `source = manual` |
 | DELETE | `/api/admin/rota/:id` | Remove a shift |
 | POST | `/api/admin/rota/copy` | `{fromWeek, toWeek}` duplicate forward |
-| POST | `/api/admin/rota/template` | `{week}` apply each staff member's default pattern |
+| POST | `/api/admin/rota/template` | `{week}` create missing shifts from the previous 28 days |
+| POST | `/api/admin/rota/recurring` | `{staffId, startDate, start, end, breakMin?, weekdays[], weeks?, notes?}` weekly pattern; 409 when every occurrence clashes |
 | GET/POST | `/api/admin/timeoff` | List / request |
 | PATCH | `/api/admin/timeoff/:id` | `{status}` approve or decline |
 

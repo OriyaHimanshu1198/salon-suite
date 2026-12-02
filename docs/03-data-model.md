@@ -141,6 +141,7 @@ CREATE TABLE shifts (
   end_time   TEXT NOT NULL,
   break_min  INTEGER NOT NULL DEFAULT 0,
   notes      TEXT NOT NULL DEFAULT '',
+  source     TEXT NOT NULL DEFAULT 'manual',   -- manual | recurring | copy | pattern
   created_at TEXT NOT NULL,
   UNIQUE (staff_id, work_date, start_time)
 );
